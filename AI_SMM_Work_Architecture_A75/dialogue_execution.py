@@ -204,6 +204,8 @@ def compile_execution(db,plan,workspace):
     if project['description']:
         context['verified_project_materials'].append({'source_type':'project_description','title':'Описание проекта',
             'content':project['description'],'verified':True})
+    rules=project_rules_material(db,plan.project_id)
+    if rules:context['verified_project_materials'].append(rules)
     # Only user sources explicitly selected by the semantic decision can supply
     # additional project facts. Assistant messages are continuity, not evidence.
     for ident in a['message_ids']:
@@ -362,3 +364,9 @@ def cancel_pending(db,plan):
             raise ValueError('Не подтверждена отмена незавершённого задания')
     return {'project_id':plan.project_id,'cancelled_source':source,'archive_id':plan.turn_id,
             'request':state['request'],'archived':True,'draft_files_preserved':True}
+
+
+def project_rules_material(db,project_id):
+    """Owner-confirmed project rules (Q20) as verified material for every text task."""
+    from project_rules import rules_material
+    return rules_material(db,project_id)

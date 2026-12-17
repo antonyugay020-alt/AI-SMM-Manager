@@ -160,6 +160,11 @@ def _anthropic_request(model_id, messages, timeout, api_key, response_format=Non
                      if getattr(block, 'type', '') == 'text').strip()
     if not text:
         raise ValueError('anthropic вернул ответ без текста')
+    if response_format == 'json_object' and not text.startswith('{'):
+        # Drop a markdown fence or a lead-in sentence around the JSON object.
+        start, end = text.find('{'), text.rfind('}')
+        if 0 <= start < end:
+            text = text[start:end + 1]
     raw_usage = getattr(response, 'usage', None)
     usage = {}
     for field in ('input_tokens', 'output_tokens', 'cache_read_input_tokens',
