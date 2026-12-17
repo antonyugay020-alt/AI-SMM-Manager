@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 7,
+    "current": 8,
     "total": 11,
-    "name": "Photo tools done: colour matched to a reference (LAB), .cube LUT, brightness/contrast/saturation/warmth sliders, object removal with a brush (LaMa ONNX locally, OpenCV fallback), generative edit on Kie.ai after a price confirmation; every step can be undone and «Сохранить версию» commits one new project result; chat photo commands open the matching tab"
+    "name": "Stage 8 in progress, part 1: the dialogue model returns typed media_steps for photo and video, so a mixed request keeps every part (photo tools open with the whole plan; keyword parsing is only a marked fallback); local video edit in one FFmpeg pass: trim, crop to 9:16/1:1/4:5/16:9, colour sliders, speed. Still to do in stage 8: subtitles, joining clips, colour and LUT by a reference"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -28,6 +28,7 @@
     "Launcher: release_guard verify-tree blocks a plain git checkout because PACKAGE_MANIFEST.json is written only when a build is packaged; run the program from a packaged build",
     "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)",
     "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view",
-    "Photo tools: LaMa verified locally on CPU (Linux, full-size photo about 9 s); CUDA speed on RTX 2080 SUPER is checked only by the owner checklist; the model (≈200 MB, SHA-256 pinned) is downloaded on the owner request"
+    "Photo tools: LaMa verified locally on CPU (Linux, full-size photo about 9 s); CUDA speed on RTX 2080 SUPER is checked only by the owner checklist; the model (≈200 MB, SHA-256 pinned) is downloaded on the owner request",
+    "Video: subtitles, joining clips and colour by a reference are planned as steps and reported to the owner as not done yet; the model plan of media_steps is verified with a fake transport, live quality only on the owner checklist"
   ]
 }

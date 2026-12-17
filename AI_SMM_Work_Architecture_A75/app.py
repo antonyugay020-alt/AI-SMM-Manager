@@ -4364,11 +4364,12 @@ class Studio(QMainWindow):
         from photo_panel import open_tools
         return open_tools(self, models_dir=ROOT/'models', tab=tab, prompt=prompt, use_reference=use_reference)
 
-    def route_photo_tools(self, instruction, use_reference=None):
+    def route_photo_tools(self, instruction, use_reference=None, steps=None):
         """Stage 7: colour, removal and (with a Kie key) generative photo
-        commands open the photo tools; the owner confirms there."""
+        commands open the photo tools; the owner confirms there.  Stage 8:
+        ``steps`` are the dialogue model's typed media_steps."""
         from photo_panel import route_instruction
-        return route_instruction(self, instruction, models_dir=ROOT/'models', use_reference=use_reference)
+        return route_instruction(self, instruction, models_dir=ROOT/'models', use_reference=use_reference, steps=steps)
 
     def dispatch_image_edit(self, instruction):
         if not self.checked_source():
@@ -4739,20 +4740,22 @@ class Studio(QMainWindow):
                 self.assistant.start_research(plan,getattr(self,'_turn_models',None) or {})
                 self._record_dialogue_projection(workspace,plan.turn_id,status='research_started',completion_verified=False)
                 return
-            elif op in ('image_edit','video_trim'):
+            elif op in ('image_edit','video_trim','video_edit'):
                 if str(self.source.path or '')!=str(plan.snapshot['ui_context'].get('source_path') or ''):
                     raise ValueError('Исходный файл изменился во время анализа')
                 if str(self.reference.path or '')!=str(plan.snapshot['ui_context'].get('reference_path') or ''):
                     raise ValueError('Эталон изменился во время анализа')
                 if a['use_reference'] and not self.reference.path:raise ValueError('AI выбрал эталон, но файл не задан')
                 if op=='image_edit':
-                    if self.dispatch_semantic_image(plan.utterance,a['use_reference'])=='photo_tools':
+                    if self.dispatch_semantic_image(plan.utterance,a['use_reference'],a.get('media_steps'))=='photo_tools':
                         # The owner finishes the edit in the photo tools window;
                         # its result is committed by the same verified path.
                         self._record_dialogue_projection(workspace,plan.turn_id,status='tool_handed_to_owner',
                                                          completion_verified=False)
                         self._finish_dialogue_intake(plan.project_id,plan.turn_id)
                         return
+                elif op=='video_edit':
+                    self._apply_task_result({'action':'video_edit','instruction':plan.utterance,'steps':a.get('media_steps')})
                 else:self._apply_task_result({'action':'video_trim','instruction':plan.utterance,'start':a['start'],'end':a['end']})
                 media=self.cloud_worker or self.modern_worker if op=='image_edit' else self.video_worker
                 if media is not None:
@@ -4828,8 +4831,8 @@ class Studio(QMainWindow):
         identity=getattr(self,'_semantic_media_identity',None)
         if not identity or identity[0]!=project_id:
             return {}
-        expected='image_edit' if kind=='image' else 'video_trim'
-        if identity[2]!=expected:
+        expected=('image_edit',) if kind=='image' else ('video_trim','video_edit')
+        if identity[2] not in expected:
             raise ValueError('Media result kind differs from the original operation')
         return {'operation_id':'dialogue:'+identity[0]+':'+identity[1]+':'+kind,
                 'dialogue_turn_id':identity[1]}
@@ -4860,9 +4863,9 @@ class Studio(QMainWindow):
         self._semantic_media_project=None
         self.projects.setEnabled(True)
 
-    def dispatch_semantic_image(self,instruction,use_reference):
+    def dispatch_semantic_image(self,instruction,use_reference,steps=None):
         if not self.checked_source():raise ValueError('Выберите допустимый исходник')
-        if self.route_photo_tools(instruction,use_reference):return 'photo_tools'
+        if self.route_photo_tools(instruction,use_reference,steps):return 'photo_tools'
         if getattr(self,'engine_mode',0)==1:self.cloud_generate(instruction,use_reference=use_reference)
         elif getattr(self,'engine_mode',0)==2:self.hf_generate(instruction,use_reference=use_reference)
         else:self.modern_local_generate(instruction,use_reference=use_reference)
@@ -5397,6 +5400,10 @@ class Studio(QMainWindow):
                 self.hf_generate(instruction)
             else:
                 self.modern_local_generate(instruction)
+        elif action=='video_edit':
+            # Stage 8: the typed step plan runs in one local FFmpeg pass.
+            from video_edit_worker import start_video_edit
+            self.video_worker=start_video_edit(self,task.get('steps'),task.get('instruction',''))
         elif action=='video_trim':
             src=self.source.path
             if not src or Path(src).suffix.lower() not in {'.mp4','.mov','.mkv','.avi','.webm'}:

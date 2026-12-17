@@ -59,7 +59,7 @@ class AssistantController:
             return True
         if card.get('error') and not card.get('tasks') and not card.get('requirements') and op not in EXECUTING:
             return True
-        executes = op in EXECUTING or op in ('image_edit', 'video_trim')
+        executes = op in EXECUTING or op in ('image_edit', 'video_trim', 'video_edit')
         from assistant_ui import EDIT, RUN, SAVE, TaskCardDialog
         tasks = list(card.get('tasks') or [])
         cost = ''
