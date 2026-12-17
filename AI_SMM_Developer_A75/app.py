@@ -2093,6 +2093,9 @@ class Studio(QMainWindow):
             b=QPushButton(name);b.clicked.connect(callback);actions.addWidget(b)
         schedule_lay.addLayout(actions)
         self.pub_tabs.addTab(schedule_page,'Расписание и очередь')
+        from publication_panel import PublicationPlanPanel
+        self.pub_plan_panel=PublicationPlanPanel(self)
+        self.pub_tabs.addTab(self.pub_plan_panel,'Посты и пакет')
         self.section_stack.addWidget(self.publishing_page)
 
     def publication_job_from_item(self,item):
@@ -2108,6 +2111,7 @@ class Studio(QMainWindow):
         if not hasattr(self,'ready_media'):return
         self.ready_media.clear();self.pub_table.setRowCount(0)
         for lst in self.pub_channel_lists.values():lst.clear()
+        self.pub_plan_panel.refresh()
         if not self.current_project:return
         base=self.core.projects.activate(self.current_project)
         allowed={'.png','.jpg','.jpeg','.webp','.mp4','.mov'}

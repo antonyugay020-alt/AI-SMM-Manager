@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 8,
+    "current": 9,
     "total": 11,
-    "name": "Stage 8: the dialogue model returns typed media_steps for photo and video, so a mixed request keeps every part (keyword parsing is only a marked fallback); local video edit: joining clips from the montage timeline (letterboxed to the first clip, silence for clips without sound), trim, crop to 9:16/1:1/4:5/16:9, colour sliders, colour matched to a reference photo or video (a per-video 3D LUT from LAB statistics of sampled frames), speed, and subtitles recognised locally with faster-whisper, burned in and kept as .srt next to the result"
+    "name": "Stage 9: publications. The «Посты и пакет» tab of «Публикации» reads the posts of a content plan (week/day slots get dates from the plan start), keeps a separate hashtags field written back into the plan (brand set of the project plus 5-10 picked by the model, at most 30, no repeats), links media to posts with suggestions by format, date and topic words and shows posts without media, builds a package (one folder ГГГГ-ММ-ДД_формат_тема per post with copied media and caption.txt, one index.html with previews and copy buttons), marks posts as published, reminds to enter figures from day 3, takes figures by hand or from a screenshot read by Claude, matches an Instagram archive (JSON) to plan posts and shows statistics by format"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -29,6 +29,10 @@
     "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)",
     "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view",
     "Photo tools: LaMa verified locally on CPU (Linux, full-size photo about 9 s); CUDA speed on RTX 2080 SUPER is checked only by the owner checklist; the model (≈200 MB, SHA-256 pinned) is downloaded on the owner request",
-    "Video: joining, reference colour and burned-in subtitles verified on Linux with real FFmpeg and a fake recognition model; live Whisper quality of subtitles, NVENC and Windows fonts are checked only by the owner checklist; a ready .cube LUT file is applied to photos only, not yet to video"
+    "Video: joining, reference colour and burned-in subtitles verified on Linux with real FFmpeg and a fake recognition model; live Whisper quality of subtitles, NVENC and Windows fonts are checked only by the owner checklist; a ready .cube LUT file is applied to photos only, not yet to video",
+    "Publications: the «Опубликовано» mark is set in the program; index.html is a static page and only shows the mark as of the build",
+    "Publications: figures from a screenshot are read by Claude vision with a fake client in tests; the first live call happens on the owner PC with the owner key and cloud consent",
+    "Publications: the Instagram archive is parsed from its JSON form (posts_N.json, reels.json, stories.json) with synthetic archives in tests; a real archive of the owner account is checked only by the owner checklist; the archive has no likes or reach, so figures are still entered by hand or from a screenshot",
+    "Publications: reminders to enter figures are shown in the «Посты и пакет» tab; Windows notifications come with stage 10"
   ]
 }
