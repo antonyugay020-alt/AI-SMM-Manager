@@ -72,6 +72,10 @@ def install_schema(db):
         install_manual(db)
         ensure_questions(db)
         install_publication(db)
+        # Stage 9: hashtag sets, plan start dates, post media, publication marks.
+        import hashtags, post_media, publication_posts, publication_results
+        for module in (hashtags, publication_posts, post_media, publication_results):
+            module.install(db)
         ExecutionCoordinator(db)._ensure()
         db.execute('CREATE TABLE IF NOT EXISTS ai_task_transitions (event_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, action TEXT NOT NULL, status_before TEXT, status_after TEXT NOT NULL, created_at TEXT NOT NULL, FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE)')
         db.execute('CREATE TABLE IF NOT EXISTS ai_dialogue_publications (intake_id TEXT PRIMARY KEY, message_id INTEGER NOT NULL UNIQUE, content TEXT NOT NULL, FOREIGN KEY(intake_id) REFERENCES ai_task_intake(intake_id), FOREIGN KEY(message_id) REFERENCES messages(id))')
