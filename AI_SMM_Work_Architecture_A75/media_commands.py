@@ -25,9 +25,6 @@ TOOLS = PHOTO_TOOLS + VIDEO_TOOLS
 ASPECTS = ('9:16', '1:1', '4:5', '16:9')
 ADJUSTMENTS = ('brightness', 'contrast', 'saturation', 'warmth')
 MAX_STEPS = 8
-# Steps the local video engine already performs.  The rest are kept in the
-# plan and reported to the owner as not done yet; they are never dropped.
-VIDEO_EXECUTABLE = ('video_trim', 'video_crop', 'video_color', 'video_speed')
 
 STEP_FIELDS = ('tool', 'target', 'prompt', 'brightness', 'contrast', 'saturation', 'warmth',
                'use_reference', 'start', 'end', 'aspect', 'speed')

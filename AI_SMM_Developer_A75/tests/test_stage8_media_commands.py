@@ -1,9 +1,11 @@
-"""Stage 8, part 1: typed photo/video step plans and the local video engine.
+"""Stage 8: typed photo/video step plans and the local video engine.
 
 The dialogue model returns ``media_steps``; the host validates them and keeps
 every part of a mixed request.  The keyword plan is only the marked fallback.
-The video engine is checked as FFmpeg arguments and, where FFmpeg exists, on a
-real generated clip; the Studio wiring is checked in a real offscreen window.
+The video engine (trim, crop, colour, speed, joining, colour by a reference,
+subtitles) is checked as FFmpeg arguments and, where FFmpeg exists, on real
+generated clips; speech recognition is replaced by a fake model.  The Studio
+wiring is checked in a real offscreen window.
 """
 import json
 import os
@@ -17,6 +19,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import media_commands as mc
+import video_extras as vx
 import video_tools as vt
 from dialogue_runtime import FIELDS, DialogueContract, understand_dialogue
 
@@ -205,7 +208,7 @@ class VideoEngineTests(unittest.TestCase):
         self.assertNotIn('-af', silent)
         self.assertNotIn('0:a:0?', silent)
 
-    def test_not_yet_supported_steps_are_reported(self):
+    def test_steps_without_what_they_need_are_reported(self):
         job = vt.build_job('in.mp4', 'out.mp4', self.steps([
             {'tool': 'video_crop', 'aspect': '4:5'}, {'tool': 'video_subtitles'},
             {'tool': 'video_color', 'use_reference': True, 'warmth': 10}]))
@@ -214,10 +217,31 @@ class VideoEngineTests(unittest.TestCase):
         with self.assertRaises(vt.VideoToolError):
             vt.build_job('in.mp4', 'out.mp4', self.steps([{'tool': 'video_subtitles'},
                                                           {'tool': 'video_join', 'target': 'прошлый ролик'}]))
+        subs, join, ref = self.steps([{'tool': 'video_subtitles'}, {'tool': 'video_join', 'target': 'все'},
+                                      {'tool': 'video_color', 'use_reference': True}])
+        self.assertIn('faster-whisper', vt.blocker(subs))
+        self.assertIn('два ролика', vt.blocker(join))
+        self.assertIn('Эталон', vt.blocker(ref))
+        ctx = vt.VideoContext(reference='ref.jpg', clips=('a.mp4', 'b.mp4'), transcriber=object())
+        self.assertEqual([vt.blocker(s, ctx) for s in (subs, join, ref)], [None, None, None])
+        full = vt.build_job('in.mp4', 'out.mp4', [ref, subs], ctx=ctx, lut='grade.cube', subtitles='subs.srt')
+        vf = full.args[full.args.index('-vf') + 1]
+        self.assertTrue(vf.startswith('lut3d=file=grade.cube'))
+        self.assertTrue(vf.endswith("'"))
+        self.assertIn('subtitles=filename=subs.srt:charenc=UTF-8', vf)
+        self.assertEqual(full.skipped, [])
+        # Recognition found no speech: the subtitle step is reported, the rest runs.
+        no_text = vt.build_job('in.mp4', 'out.mp4', [ref, subs], ctx=ctx, lut='grade.cube')
+        self.assertEqual([s.tool for s in no_text.skipped], ['video_subtitles'])
+        with self.assertRaises(vx.VideoExtraError):
+            vx.subtitles_filter('C:/x/subs.srt')
         from video_edit_worker import plan_message
         text = plan_message(mc.plan_for('', 'video', [{'tool': 'video_crop', 'aspect': '9:16'},
                                                       {'tool': 'video_subtitles'}]))
-        self.assertIn('Пока не выполняю: Субтитры', text)
+        self.assertIn('Не могу выполнить: Субтитры (нужен пакет faster-whisper', text)
+        text = plan_message(mc.plan_for('', 'video', [{'tool': 'video_join', 'target': 'все'}]), ctx)
+        self.assertIn('Склеиваю по порядку: a.mp4, b.mp4.', text)
+        self.assertNotIn('Не могу', text)
 
     def test_runner_falls_back_to_cpu_and_never_overwrites(self):
         with tempfile.TemporaryDirectory() as home:
@@ -237,8 +261,10 @@ class VideoEngineTests(unittest.TestCase):
                 Path(args[-1]).write_bytes(b'result')
                 return subprocess.CompletedProcess(args, 0, '', '')
             steps = self.steps([{'tool': 'video_crop', 'aspect': '1:1'}])
-            path, done, skipped = vt.run_plan(src, out, steps, run=run, which=lambda _n: '/usr/bin/ffmpeg')
+            path, done, skipped, notes = vt.run_plan(src, out, steps, run=run,
+                                                     which=lambda _n: '/usr/bin/ffmpeg')
             self.assertEqual(path.read_bytes(), b'result')
+            self.assertEqual(notes, [])
             self.assertTrue(any('h264_nvenc' in c for c in calls))
             self.assertIn('libx264', calls[-1])
             self.assertEqual(src.read_bytes(), b'video')
@@ -257,7 +283,7 @@ class VideoEngineTests(unittest.TestCase):
                             '-c:a', 'aac', str(src)], check=True, capture_output=True, timeout=120)
             plan = mc.fallback_video_plan('с 1 по 5, сделай 9:16, ускорь в 2 раза, ярче и субтитры')
             out = Path(home) / 'out.mp4'
-            path, done, skipped = vt.run_plan(src, out, plan.steps)
+            path, done, skipped, _notes = vt.run_plan(src, out, plan.steps)
             info = json.loads(subprocess.run(
                 ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration',
                  '-of', 'json', str(path)], capture_output=True, text=True, check=True).stdout)
@@ -267,6 +293,156 @@ class VideoEngineTests(unittest.TestCase):
             self.assertAlmostEqual(float(info['format']['duration']), 2.0, delta=0.3)
             self.assertIn('audio', [s['codec_type'] for s in info['streams']])
             self.assertEqual([s.tool for s in skipped], ['video_subtitles'])
+
+
+class FakeWord:
+    def __init__(self, word, start, end):
+        self.word, self.start, self.end = word, start, end
+
+
+class FakeSegment:
+    def __init__(self, start, end, text, words=()):
+        self.start, self.end, self.text, self.words = start, end, text, list(words)
+
+
+class FakeTranscriber:
+    """Stands in for voice_engine.Transcriber: no model download in tests."""
+    _factory = object()
+
+    def __init__(self, text='Привет это проверка субтитров на русском языке и ещё немного слов'):
+        self.text, self.calls = text, []
+
+    def load(self):
+        return self
+
+    def transcribe(self, path, **kw):
+        self.calls.append((Path(path).name, kw))
+        words = [FakeWord(w, 0.2 + i * 0.3, 0.45 + i * 0.3) for i, w in enumerate(self.text.split())]
+        return [FakeSegment(0.2, 0.45 + len(words) * 0.3, self.text, words)] if words else [], None
+
+
+class VideoExtrasTests(unittest.TestCase):
+    def test_cues_are_short_and_follow_speed(self):
+        words = [FakeWord(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(
+            'один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать'.split())]
+        cues = vx.cues_from_segments([FakeSegment(0, 6, 'x', words), FakeSegment(7, 8, ' Финал. ')])
+        self.assertTrue(all(len(c.text) <= vx.CUE_CHARS for c in cues))
+        self.assertTrue(all(c.end - c.start <= vx.CUE_SECONDS + 0.5 for c in cues))
+        self.assertEqual(cues[-1].text, 'Финал.')
+        self.assertEqual(' '.join(c.text for c in cues[:-1]), ' '.join(w.word for w in words))
+        srt = vx.to_srt([vx.Cue(1.0, 3.0, 'Строка\nодна'), vx.Cue(62.5, 64.0, 'два')], speed=2)
+        self.assertEqual(srt, '1\n00:00:00,500 --> 00:00:01,500\nСтрока одна\n\n'
+                              '2\n00:00:31,250 --> 00:00:32,000\nдва\n')
+
+    def test_join_arguments(self):
+        infos = [vx.ClipInfo(1081, 1920, 5.0, True), vx.ClipInfo(640, 360, 3.25, False)]
+        args = vx.join_args(['a.mp4', 'b.mp4'], infos, 'joined.mp4')
+        graph = args[args.index('-filter_complex') + 1]
+        self.assertIn('anullsrc=r=48000:cl=stereo', args)
+        self.assertEqual(args[args.index('anullsrc=r=48000:cl=stereo') - 2], '3.25')
+        self.assertIn('[0:v:0]scale=w=1080:h=1920:force_original_aspect_ratio=decrease,pad=w=1080:h=1920', graph)
+        self.assertIn('[2:a]aresample=48000', graph)       # the silence of clip 2
+        self.assertIn('[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]', graph)
+        silent = vx.join_args(['a.mp4', 'b.mp4'], [vx.ClipInfo(640, 360, None, False)] * 2, 'j.mp4')
+        self.assertIn('concat=n=2:v=1:a=0[v]', silent[silent.index('-filter_complex') + 1])
+        self.assertNotIn('-c:a', silent)
+        with self.assertRaises(vx.VideoExtraError):
+            vx.join_args(['a.mp4'], infos[:1], 'j.mp4')
+
+    def test_probe_reads_rotation(self):
+        data = {'streams': [{'codec_type': 'video', 'width': 1920, 'height': 1080,
+                             'side_data_list': [{'rotation': -90}]}, {'codec_type': 'audio'}],
+                'format': {'duration': '12.5'}}
+
+        def run(args, **_kw):
+            return subprocess.CompletedProcess(args, 0, json.dumps(data), '')
+        info = vx.probe('phone.mp4', run=run, which=lambda _n: '/usr/bin/ffprobe')
+        self.assertEqual((info.width, info.height, info.duration, info.has_audio), (1080, 1920, 12.5, True))
+        with self.assertRaises(vx.VideoExtraError):
+            vx.probe('phone.mp4', run=run, which=lambda _n: None)
+
+    def test_reference_lut(self):
+        import numpy as np
+        same = (np.array([50.0, 0.0, 0.0]), np.array([20.0, 10.0, 10.0]))
+        lines = vx.lut_text(same, same, size=5).splitlines()
+        self.assertEqual(lines[1], 'LUT_3D_SIZE 5')
+        values = np.array([[float(v) for v in line.split()] for line in lines[2:]])
+        self.assertEqual(values.shape, (125, 3))
+        axis = np.arange(5) / 4
+        b, g, r = np.meshgrid(axis, axis, axis, indexing='ij')
+        grid = np.stack([r, g, b], axis=-1).reshape(-1, 3)
+        self.assertLess(np.abs(values - grid).max(), 2 / 255)   # equal statistics change nothing
+        warm = (np.array([50.0, 10.0, 25.0]), np.array([20.0, 10.0, 10.0]))
+        moved = np.array([[float(v) for v in line.split()] for line in vx.lut_text(same, warm, size=5).splitlines()[2:]])
+        self.assertGreater((moved[:, 0] - moved[:, 2]).mean(), (grid[:, 0] - grid[:, 2]).mean())
+
+    def test_failed_subtitles_do_not_stop_the_edit(self):
+        with tempfile.TemporaryDirectory() as home:
+            src = Path(home) / 'in.mp4'
+            src.write_bytes(b'video')
+            out = Path(home) / 'out.mp4'
+
+            def run(args, **kw):
+                if args[0] == 'ffprobe':
+                    return subprocess.CompletedProcess(args, 0, '0\n', '')
+                if '-encoders' in args:
+                    return subprocess.CompletedProcess(args, 0, '', '')
+                if args[-1].endswith('.wav'):
+                    return subprocess.CompletedProcess(args, 1, '', 'broken audio')
+                self.assertIn('cwd', kw)
+                Path(args[-1]).write_bytes(b'result')
+                return subprocess.CompletedProcess(args, 0, '', '')
+            steps = mc.validate_steps([{'tool': 'video_crop', 'aspect': '1:1'}, {'tool': 'video_subtitles'}], 'video')
+            path, done, skipped, notes = vt.run_plan(src, out, steps, ctx=vt.VideoContext(transcriber=FakeTranscriber()),
+                                                     run=run, which=lambda _n: '/usr/bin/' + _n)
+            self.assertEqual(path.read_bytes(), b'result')
+            self.assertEqual([s.tool for s in skipped], ['video_subtitles'])
+            self.assertTrue(notes[0].startswith('Субтитры: Не удалось извлечь звук'), notes)
+            self.assertFalse(out.with_suffix('.srt').exists())
+
+    @unittest.skipUnless(FFMPEG, 'FFmpeg is not installed on this runner')
+    def test_real_join_reference_colour_and_subtitles(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            a, b, ref = home / 'a.mp4', home / 'b.mp4', home / 'warm.jpg'
+            make = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi']
+            subprocess.run(make + ['-i', 'testsrc=size=640x360:rate=25:duration=4', '-f', 'lavfi', '-i',
+                                   'sine=frequency=440:duration=4', '-shortest', '-c:v', 'libx264',
+                                   '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(a)], check=True, timeout=120)
+            subprocess.run(make + ['-i', 'testsrc2=size=360x640:rate=30:duration=3', '-c:v', 'libx264',
+                                   '-pix_fmt', 'yuv420p', str(b)], check=True, timeout=120)
+            Image.new('RGB', (200, 200), (210, 120, 50)).save(ref)
+            transcriber = FakeTranscriber()
+            ctx = vt.VideoContext(reference=str(ref), clips=(str(a), str(b)), transcriber=transcriber)
+            steps = mc.validate_steps([{'tool': 'video_join', 'target': 'оба ролика'},
+                                       {'tool': 'video_crop', 'aspect': '9:16'},
+                                       {'tool': 'video_color', 'use_reference': True},
+                                       {'tool': 'video_subtitles'}, {'tool': 'video_speed', 'speed': 2}], 'video')
+            progress = []
+            path, done, skipped, notes = vt.run_plan(a, home / 'out' / 'result.mp4', steps, ctx=ctx,
+                                                     notify=progress.append)
+            self.assertEqual(skipped, [])
+            self.assertEqual(len(done), 5)
+            self.assertEqual(transcriber.calls[0][0], 'speech.wav')
+            self.assertTrue(transcriber.calls[0][1]['word_timestamps'])
+            self.assertIn('Склеиваю ролики…', progress)
+            srt = (home / 'out' / 'result.srt').read_text(encoding='utf-8')
+            self.assertIn('00:00:00,100 --> ', srt)          # 0.2 s at double speed
+            self.assertIn('result.srt', notes[-1])
+            info = json.loads(subprocess.run(
+                ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration',
+                 '-of', 'json', str(path)], capture_output=True, text=True, check=True).stdout)
+            video = next(s for s in info['streams'] if s['codec_type'] == 'video')
+            self.assertAlmostEqual(video['width'] / video['height'], 9 / 16, delta=0.02)
+            self.assertAlmostEqual(float(info['format']['duration']), 3.5, delta=0.3)
+            self.assertIn('audio', [s['codec_type'] for s in info['streams']])
+            frame = home / 'frame.png'
+            subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', '2.5', '-i', str(path),
+                            '-frames:v', '1', str(frame)], check=True, timeout=60)
+            r, g, bl = Image.open(frame).convert('RGB').resize((1, 1), Image.BILINEAR).getpixel((0, 0))
+            self.assertGreater(r, bl)                        # moved towards the warm reference
+            self.assertEqual(a.stat().st_size > 0 and b.stat().st_size > 0, True)
 
 
 GUI_SCRIPT = textwrap.dedent(r'''
@@ -307,9 +483,13 @@ out['video'] = None
 if sys.argv[2] == '1':
     clip = media / 'clip.mp4'
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
-                    'testsrc=size=640x360:rate=25:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(clip)],
+                    'testsrc=size=640x360:rate=25:duration=4', '-f', 'lavfi', '-i', 'sine=duration=4',
+                    '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)],
                    check=True, timeout=120)
     studio.source.show_file(str(clip))
+    from types import SimpleNamespace
+    from test_stage8_media_commands import FakeTranscriber
+    studio.voice = SimpleNamespace(transcriber=FakeTranscriber())
     from video_edit_worker import start_video_edit
     worker = start_video_edit(studio, [{'tool': 'video_crop', 'aspect': '9:16'}, {'tool': 'video_subtitles'}])
     studio.video_worker = worker
@@ -344,8 +524,9 @@ class StudioStage8Tests(unittest.TestCase):
         self.assertIn('План по вашей просьбе', said)
         if FFMPEG:
             self.assertEqual(out['video'], 1, said)
-            self.assertIn('Пока не выполняю: Субтитры', said)
+            self.assertNotIn('Не могу выполнить', said)
             self.assertIn('Видео сохранено отдельным файлом', said)
+            self.assertIn('Текст субтитров сохранён рядом с видео', said)
         self.assertEqual(out['messages'], [])
 
 

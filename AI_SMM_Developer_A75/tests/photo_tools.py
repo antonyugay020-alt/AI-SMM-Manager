@@ -93,20 +93,38 @@ def color_transfer(image: Image.Image, reference: Image.Image, strength: float =
     photo keeps its own look.  The contrast change is limited, which avoids
     blown highlights on photos that differ a lot from the reference.
     """
-    strength = float(min(1.0, max(0.0, strength)))
     src = rgb_to_lab(np.asarray(image.convert('RGB')))
     ref_small = reference.convert('RGB').copy()
     ref_small.thumbnail((800, 800))
     src_small = image.convert('RGB').copy()
     src_small.thumbnail((800, 800))
-    mean_s, std_s = _stats(rgb_to_lab(np.asarray(src_small)))
-    mean_r, std_r = _stats(rgb_to_lab(np.asarray(ref_small)))
+    out = transfer_lab(src, _stats(rgb_to_lab(np.asarray(src_small))),
+                       _stats(rgb_to_lab(np.asarray(ref_small))), strength, keep_brightness)
+    return Image.fromarray(lab_to_rgb(out))
+
+
+def image_stats(images):
+    """LAB mean and spread of several pictures together (frames of one video)."""
+    labs = []
+    for image in images:
+        small = image.convert('RGB').copy()
+        small.thumbnail((800, 800))
+        labs.append(rgb_to_lab(np.asarray(small)).reshape(-1, 3))
+    if not labs:
+        raise PhotoToolError('Нет кадров для подсчёта цвета')
+    return _stats(np.concatenate(labs))
+
+
+def transfer_lab(lab, source_stats, reference_stats, strength=0.7, keep_brightness=False):
+    """The colour move of ``color_transfer`` on LAB values; also builds video LUTs."""
+    strength = float(min(1.0, max(0.0, strength)))
+    mean_s, std_s = source_stats
+    mean_r, std_r = reference_stats
     scale = np.clip(std_r / std_s, 0.5, 2.0)
     if keep_brightness:
         scale[0], mean_r = 1.0, np.array([mean_s[0], mean_r[1], mean_r[2]])
-    matched = (src - mean_s) * scale + mean_r
-    out = src + (matched - src) * strength
-    return Image.fromarray(lab_to_rgb(out))
+    matched = (lab - mean_s) * scale + mean_r
+    return lab + (matched - lab) * strength
 
 
 @dataclass

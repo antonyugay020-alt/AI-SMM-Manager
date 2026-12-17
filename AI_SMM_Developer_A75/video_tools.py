@@ -1,22 +1,26 @@
 """Stage 8: local video engine for a typed edit plan (decision Q18).
 
-One FFmpeg pass applies the executable steps of a ``media_commands`` plan:
-trim, crop to an Instagram aspect, colour sliders and speed.  NVENC is used
-when FFmpeg offers it, with the CPU encoder as the fallback.  The source is
-never changed; the output is a new file.
+One FFmpeg pass applies the steps of a ``media_commands`` plan: trim, crop to
+an Instagram aspect, colour (sliders and a LUT matched to a reference photo),
+speed and burned-in subtitles.  Joining clips runs first, as a pass of its own
+(``video_extras``).  NVENC is used when FFmpeg offers it, with the CPU encoder
+as the fallback.  The source is never changed; the output is a new file.
 
-Steps that the engine does not perform yet (subtitles, joining clips, colour by
-a reference photo) are returned as ``skipped`` so the owner is told about them;
-they are never silently dropped.
+What a step needs besides the video (a reference photo, two or more clips,
+faster-whisper) is described by ``VideoContext``.  A step that cannot run is
+returned as ``skipped`` with the reason, so the owner is told about it; steps
+are never silently dropped.
 """
 from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import media_commands as mc
+import video_extras as vx
 
 VIDEO_EXTENSIONS = ('.mp4', '.mov', '.mkv', '.avi', '.webm')
 
@@ -34,12 +38,29 @@ class VideoJob:
     skipped: list = field(default_factory=list)
 
 
-def executable(step) -> bool:
-    if step.tool not in mc.VIDEO_EXECUTABLE:
-        return False
-    # Colour by a reference photo needs a per-video LUT; until it exists the
-    # sliders of the same step are applied and the reference part is reported.
-    return not (step.tool == 'video_color' and step.use_reference and not any(step.adjustments().values()))
+@dataclass
+class VideoContext:
+    """What the window can give the steps besides the video itself."""
+    reference: str | None = None     # reference photo (or video) for colour matching
+    clips: tuple = ()                # clips to join, in order
+    transcriber: object = None       # voice_engine.Transcriber, None without faster-whisper
+
+
+def blocker(step, ctx=None) -> str | None:
+    """Why ``step`` cannot run with ``ctx``, or None when it can (at least in part)."""
+    ctx = ctx or VideoContext()
+    if step.tool == 'video_subtitles' and ctx.transcriber is None:
+        return 'нужен пакет faster-whisper для распознавания речи'
+    if step.tool == 'video_join' and len(ctx.clips) < 2:
+        return 'положите на монтажную шкалу или выберите в исходниках хотя бы два ролика'
+    if (step.tool == 'video_color' and step.use_reference and not ctx.reference
+            and not any(step.adjustments().values())):
+        return 'перетащите фото-эталон в область «Эталон»'
+    return None
+
+
+def executable(step, ctx=None) -> bool:
+    return step.tool in mc.VIDEO_TOOLS and blocker(step, ctx) is None
 
 
 def _num(value) -> str:
@@ -78,16 +99,20 @@ def atempo_chain(speed: float) -> list:
     return ['atempo=' + _num(p) for p in parts]
 
 
-def build_job(source, output, steps, *, nvenc=False, has_audio=True) -> VideoJob:
+def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
+              lut=None, subtitles=None) -> VideoJob:
+    """``lut`` and ``subtitles`` are bare file names in the folder FFmpeg runs in."""
     steps = list(steps)
     if not steps:
         raise VideoToolError('В плане нет шагов обработки видео')
     wrong = [s.tool for s in steps if s.tool not in mc.VIDEO_TOOLS]
     if wrong:
         raise VideoToolError('Шаги не для видео: ' + ', '.join(wrong))
-    done = [s for s in steps if executable(s)]
-    skipped = [s for s in steps if not executable(s)]
-    skipped += [s for s in done if s.tool == 'video_color' and s.use_reference]  # reference part only
+    ready = [s for s in steps if executable(s, ctx)]
+    done = [s for s in ready if s.tool != 'video_subtitles' or subtitles]
+    skipped = [s for s in steps if s not in done]
+    # Sliders of a colour step run even when its reference part cannot.
+    skipped += [s for s in done if s.tool == 'video_color' and s.use_reference and not lut]
     if not done:
         raise VideoToolError('Эти шаги программа пока не выполняет: '
                              + '; '.join(mc.describe_step(s) for s in skipped))
@@ -104,10 +129,15 @@ def build_job(source, output, steps, *, nvenc=False, has_audio=True) -> VideoJob
         if step.tool == 'video_crop':
             filters.append(crop_filter(step.aspect))
         elif step.tool == 'video_color':
+            if step.use_reference and lut:
+                filters.append('lut3d=file=' + lut)
             filters += color_filters(step)
         elif step.tool == 'video_speed':
             filters.append('setpts=PTS/' + _num(step.speed))
             audio += atempo_chain(step.speed)
+    if subtitles:
+        # After crop and speed: the text sits on the final frame and timeline.
+        filters.append(vx.subtitles_filter(subtitles))
     args = head + ['-map', '0:v:0']
     if has_audio:
         args += ['-map', '0:a:0?']
@@ -152,11 +182,55 @@ def has_audio_stream(source, run=subprocess.run, which=shutil.which) -> bool:
     return proc.returncode != 0 or bool((proc.stdout or '').strip())
 
 
-def run_plan(source, output, steps, *, run=subprocess.run, which=shutil.which):
-    """Execute the plan into ``output``. Returns (path, done, skipped)."""
+def _trim(steps):
+    trim = next((s for s in steps if s.tool == 'video_trim'), None)
+    start = (trim.start or 0.0) if trim else 0.0
+    end = trim.end if trim else None
+    return start, end
+
+
+def _speed(steps):
+    step = next((s for s in steps if s.tool == 'video_speed'), None)
+    return step.speed if step else 1.0
+
+
+def _make_subtitles(base, work, srt_copy, steps, ctx, notes, run):
+    """Recognise speech of the fragment and write ``subs.srt``. Returns its name or None."""
+    start, end = _trim(steps)
+    try:
+        wav = work / 'speech.wav'
+        if not vx.extract_audio(base, wav, start=start, length=None if end is None else end - start, run=run):
+            notes.append('Субтитры: в этом отрезке видео нет звука')
+            return None
+        cues = vx.transcribe(ctx.transcriber, wav)
+    except vx.VideoExtraError as exc:
+        notes.append('Субтитры: ' + str(exc))
+        return None
+    if not cues:
+        notes.append('Субтитры: речь в видео не найдена')
+        return None
+    text = vx.to_srt(cues, speed=_speed(steps))
+    (work / 'subs.srt').write_text(text, encoding='utf-8')
+    srt_copy.write_text(text, encoding='utf-8')
+    notes.append('Текст субтитров сохранён рядом с видео: ' + srt_copy.name
+                 + '. Его можно поправить или загрузить в соцсеть отдельно.')
+    return 'subs.srt'
+
+
+def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shutil.which,
+             notify=None):
+    """Execute the plan into ``output``. Returns (path, done, skipped, notes).
+
+    ``notes`` are sentences for the owner found during the run (no speech, a
+    failed colour match, where the subtitle text is); the steps that ``ctx``
+    cannot serve at all are told beforehand from ``blocker``.  ``notify`` receives short progress lines.
+    """
+    ctx = ctx or VideoContext()
+    notify = notify or (lambda _text: None)
+    steps = list(steps)
     if not which('ffmpeg'):
         raise VideoToolError('FFmpeg не найден. Установите FFmpeg и добавьте его в PATH.')
-    source, output = Path(source), Path(output)
+    source, output = Path(source).resolve(), Path(output).resolve()
     if not source.is_file():
         raise VideoToolError('Исходное видео не найдено')
     if source.suffix.lower() not in VIDEO_EXTENSIONS:
@@ -165,18 +239,55 @@ def run_plan(source, output, steps, *, run=subprocess.run, which=shutil.which):
         raise FileExistsError(str(output))
     if output.resolve() == source.resolve():
         raise VideoToolError('Результат не может заменить исходник')
+    notes = []
     output.parent.mkdir(parents=True, exist_ok=True)
+    srt_copy = output.with_suffix('.srt')
     nvenc = has_nvenc(run)
-    audio = has_audio_stream(source, run, which)
-    job = build_job(source, output, steps, nvenc=nvenc, has_audio=audio)
-    proc = run(job.args, capture_output=True, text=True, timeout=3600, creationflags=_flags())
-    if proc.returncode and nvenc:
-        job = build_job(source, output, steps, nvenc=False, has_audio=audio)
-        proc = run(job.args, capture_output=True, text=True, timeout=3600, creationflags=_flags())
-    if proc.returncode or not output.is_file() or output.stat().st_size == 0:
-        try:
-            output.unlink()
-        except OSError:
-            pass
-        raise VideoToolError('FFmpeg не смог обработать видео: ' + (proc.stderr or '')[-1500:])
-    return output, job.done, job.skipped
+    try:
+        with tempfile.TemporaryDirectory(prefix='ai_smm_video_') as tmp:
+            work = Path(tmp)
+            base = source
+            if any(s.tool == 'video_join' for s in steps) and executable(
+                    next(s for s in steps if s.tool == 'video_join'), ctx):
+                notify('Склеиваю ролики…')
+                try:
+                    base = vx.join_clips(ctx.clips, work / 'joined.mp4', nvenc=nvenc, run=run, which=which)
+                except vx.VideoExtraError as exc:
+                    raise VideoToolError(str(exc)) from exc
+            start, end = _trim(steps)
+            audio = has_audio_stream(base, run, which)
+            lut = subtitles = None
+            color = next((s for s in steps if s.tool == 'video_color' and s.use_reference), None)
+            if color is not None and ctx.reference:
+                notify('Подбираю цвет под эталон…')
+                try:
+                    lut = vx.reference_lut(base, ctx.reference, work, start=start, end=end,
+                                           run=run, which=which).name
+                except vx.VideoExtraError as exc:
+                    notes.append('Цвет по эталону: ' + str(exc))
+            if any(s.tool == 'video_subtitles' for s in steps) and ctx.transcriber is not None:
+                if not audio:
+                    notes.append('Субтитры: в видео нет звука')
+                else:
+                    notify('Распознаю речь для субтитров. Это может занять несколько минут.')
+                    subtitles = _make_subtitles(base, work, srt_copy, steps, ctx, notes, run)
+            notify('Собираю итоговое видео…')
+            job = build_job(base, output, steps, nvenc=nvenc, has_audio=audio, ctx=ctx,
+                            lut=lut, subtitles=subtitles)
+            proc = run(job.args, capture_output=True, text=True, timeout=3600,
+                       creationflags=_flags(), cwd=str(work))
+            if proc.returncode and nvenc:
+                job = build_job(base, output, steps, nvenc=False, has_audio=audio, ctx=ctx,
+                                lut=lut, subtitles=subtitles)
+                proc = run(job.args, capture_output=True, text=True, timeout=3600,
+                           creationflags=_flags(), cwd=str(work))
+            if proc.returncode or not output.is_file() or output.stat().st_size == 0:
+                raise VideoToolError('FFmpeg не смог обработать видео: ' + (proc.stderr or '')[-1500:])
+    except BaseException:
+        for path in (output, srt_copy):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+    return output, job.done, job.skipped, notes
