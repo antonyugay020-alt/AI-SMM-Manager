@@ -85,3 +85,82 @@ def detect_hardware():
     result['guidance'].append('Качество изображения автоматически не снижается. Режим обработки выбирает пользователь.')
     result['local_large_image_model_recommended'] = bool(free and free >= 24000)
     return result
+
+
+# --- Профили оборудования (решение Q27) ---------------------------------
+# Код не переписывается при смене видеокарты: при запуске выбирается профиль
+# по объёму видеопамяти. AI_SMM_VRAM_LIMIT_MB ограничивает видимую VRAM,
+# например 8192 на RTX 3080 Ti имитирует RTX 2080 SUPER.
+
+PROFILES = {
+    'cpu': {'title': 'Без NVIDIA GPU', 'local_text_model': 'qwen3:4b',
+            'whisper_model': 'small', 'whisper_device': 'cpu',
+            'local_inpaint': 'cpu', 'local_image_edit': False,
+            'video_encoder': 'libx264', 'max_heavy_models': 1},
+    'vram8': {'title': '8–11 ГБ VRAM (например RTX 2080 SUPER)', 'local_text_model': 'qwen3:8b',
+              'whisper_model': 'medium', 'whisper_device': 'cuda',
+              'local_inpaint': 'cuda', 'local_image_edit': False,
+              'video_encoder': 'h264_nvenc', 'max_heavy_models': 1},
+    'vram12': {'title': '12–23 ГБ VRAM (например RTX 3080 Ti, 4070 Ti)', 'local_text_model': 'qwen3:14b',
+               'whisper_model': 'large-v3-turbo', 'whisper_device': 'cuda',
+               'local_inpaint': 'cuda', 'local_image_edit': 'offload',
+               'video_encoder': 'h264_nvenc', 'max_heavy_models': 1},
+    'vram24': {'title': '24 ГБ VRAM и больше (например RTX 4090, 5090)', 'local_text_model': 'qwen3:32b',
+               'whisper_model': 'large-v3', 'whisper_device': 'cuda',
+               'local_inpaint': 'cuda', 'local_image_edit': True,
+               'video_encoder': 'h264_nvenc', 'max_heavy_models': 2},
+}
+
+
+def _int_or_none(value):
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def select_profile(hardware=None, *, vram_limit_mb=None, override=None, environ=None):
+    """Return the execution profile for this machine.
+
+    override: a key of PROFILES chosen by the owner in settings.
+    vram_limit_mb / AI_SMM_VRAM_LIMIT_MB: cap the visible VRAM (8 GB emulation).
+    """
+    env = os.environ if environ is None else environ
+    hw = detect_hardware() if hardware is None else hardware
+    total = _int_or_none(hw.get('vram_mb')) if hw.get('gpu_detected') else None
+    limit = _int_or_none(vram_limit_mb) or _int_or_none(env.get('AI_SMM_VRAM_LIMIT_MB'))
+    effective = min(total, limit) if total and limit else total
+    if override is None:
+        override = str(env.get('AI_SMM_HARDWARE_PROFILE', '') or '').strip() or None
+    if override is not None and override not in PROFILES:
+        raise ValueError('Неизвестный профиль оборудования: ' + str(override))
+    if override:
+        key = override
+    elif not effective:
+        key = 'cpu'
+    elif effective < 11500:
+        key = 'vram8'
+    elif effective < 23500:
+        key = 'vram12'
+    else:
+        key = 'vram24'
+    profile = dict(PROFILES[key])
+    profile.update(key=key, gpu=hw.get('gpu'), vram_mb=total, effective_vram_mb=effective,
+                   vram_limited=bool(limit and total and limit < total),
+                   manual=bool(override))
+    return profile
+
+
+def describe_profile(profile):
+    lines = [f"Профиль оборудования: {profile['title']}"
+             + (' (выбран вручную)' if profile.get('manual') else '')]
+    if profile.get('vram_limited'):
+        lines.append(f"Режим ограничения VRAM: используется {profile['effective_vram_mb']} МБ "
+                     f"из {profile['vram_mb']} МБ")
+    lines.append(f"Локальная текстовая модель: {profile['local_text_model']}; "
+                 f"распознавание речи: Whisper {profile['whisper_model']} ({profile['whisper_device']})")
+    edit = profile['local_image_edit']
+    lines.append('Локальное генеративное редактирование фото: '
+                 + ('да' if edit is True else 'с выгрузкой в RAM' if edit == 'offload' else 'нет, через облако'))
+    return lines
