@@ -1747,9 +1747,11 @@ class Studio(QMainWindow):
         batch.clicked.connect(self.start_batch)
         command.addWidget(batch)
         mic = QPushButton('🎤')
-        mic.setToolTip('Надиктовать текст в поле сообщения через голосовой ввод Windows')
-        mic.clicked.connect(self.start_dictation)
         command.addWidget(mic)
+        talk = QPushButton('🗣 Разговор')
+        command.addWidget(talk)
+        from voice_ui import attach_voice
+        self.voice = attach_voice(self, mic, talk, voices_dir=ROOT/'voices')
         chat_l.addLayout(command)
         horizontal.addWidget(workspace)
         horizontal.addWidget(chat_area)
@@ -4270,6 +4272,8 @@ class Studio(QMainWindow):
             self.record_project_diagnostic('interface_message',{'speaker':who,'content':message})
         user = who in ('Вы', 'user')
         assistant = who in ('AI', 'AI-менеджер', 'assistant')
+        voice=getattr(self,'voice',None)
+        if assistant and created_at is None and voice is not None:voice.assistant_replied(message)
         # Historical message bytes remain intact. If an assistant message is
         # an exact saved project artifact, display its location instead of
         # duplicating the document inside the dialogue. No fuzzy matching or
@@ -4886,6 +4890,8 @@ class Studio(QMainWindow):
         if self.report_worker is not None and self.report_worker.isRunning():
             self.statusBar().showMessage('Собирается отчёт. Дождитесь завершения перед закрытием.',6000)
             event.ignore();return
+        voice=getattr(self,'voice',None)
+        if voice is not None:voice.shutdown()
         super().closeEvent(event)
 
     def set_pending_task(self,request,question):

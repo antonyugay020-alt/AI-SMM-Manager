@@ -18,9 +18,14 @@ if exist ".venv\Scripts\python.exe" goto :dependencies
 if errorlevel 1 goto :failed
 :dependencies
 ".venv\Scripts\python.exe" -c "import PySide6, PIL, gradio_client" >nul 2>nul
+if errorlevel 1 goto :install
+rem New versions may add packages: reinstall when requirements.txt changed.
+fc /b "requirements.txt" ".venv\requirements.installed" >nul 2>nul
 if not errorlevel 1 goto :start
+:install
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :failed
+copy /y "requirements.txt" ".venv\requirements.installed" >nul
 :start
 ".venv\Scripts\python.exe" app.py
 set "APP_EXIT=%ERRORLEVEL%"
