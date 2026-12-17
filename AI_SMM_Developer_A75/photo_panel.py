@@ -5,14 +5,17 @@ colour by a reference, LUT, manual sliders, object removal with a brush
 (LaMa locally), a generative edit on Kie.ai with a confirmed price.  «Сохранить
 версию» writes one new result of the project; the source is never changed.
 
-The chat sends photo commands here too (``route_instruction``): colour and
-removal commands open the matching tab, a generative command opens the Kie tab
-with the prompt filled in, so nothing is paid for without the owner's click.
+The chat sends photo commands here too (``route_instruction``).  Since stage 8
+the dialogue model returns a typed step plan (``media_commands``): every part of
+a mixed request becomes a step, the window opens on the first step with the
+colour sliders and the Kie prompt already filled from the plan, and the plan is
+listed at the top so no part of the request is lost.  Without a model plan the
+marked keyword fallback of ``media_commands`` is used.  Nothing is paid for
+without the owner's click.
 """
 from __future__ import annotations
 
 import io
-import re
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -24,48 +27,31 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHB
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSlider,
                                QTabWidget, QVBoxLayout, QWidget)
 
+import media_commands as mc
 import photo_tools as pt
 
 PREVIEW_SIDE = 900
 UNDO_LIMIT = 6
 
-COLOR_WORDS = re.compile(r'цвет|тон(?!н)|оттен|гамм|эталон|образц|lut|лут|тепл|тёпл|холодн|ярче|светлее|темнее|'
-                         r'контраст|насыщ|приглуш|сочн|баланс белого|цветокор|грейд|как на (?:фото|референс)', re.I)
-REMOVE_WORDS = re.compile(r'\b(?:убери|убрать|удали|удалить|сотри|стереть|сотрите|скрой|скрыть)\b', re.I)
-GENERATIVE_WORDS = re.compile(r'\b(?:добавь|добавить|дорисуй|нарисуй|замени|заменить|поменяй|поставь|помести|'
-                              r'перенеси|стилизуй|сгенерируй|создай|переодень|преврати)\b', re.I)
+TABS = {'photo_color': 'color', 'photo_remove': 'remove', 'photo_generative': 'generative'}
 
 
 def classify(text: str) -> str:
-    """'color', 'remove' or 'generative' for a photo command."""
-    s = str(text or '')
-    if GENERATIVE_WORDS.search(s):
-        return 'generative'
-    if REMOVE_WORDS.search(s) and not re.search(r'\bфон\w*', s, re.I):
-        return 'remove'
-    if COLOR_WORDS.search(s):
-        return 'color'
-    return 'generative'
+    """'color', 'remove' or 'generative': the first step of the keyword plan.
+    Kept for callers without a model plan; the model plan is preferred."""
+    return TABS[mc.fallback_photo_plan(text).steps[0].tool]
 
 
 def adjustments_from_text(text: str) -> pt.Adjustments:
-    s = str(text or '').casefold()
-    a = pt.Adjustments()
-    if re.search(r'ярче|светлее|осветл', s):
-        a.brightness = 15
-    if re.search(r'темнее|затемн', s):
-        a.brightness = -15
-    if re.search(r'контраст', s):
-        a.contrast = -15 if 'мягч' in s or 'меньше контраст' in s else 15
-    if re.search(r'менее насыщ|приглуш', s):
-        a.saturation = -20
-    elif re.search(r'насыщ|сочн', s):
-        a.saturation = 20
-    if re.search(r'тепл|тёпл', s):
-        a.warmth = 25
-    if re.search(r'холодн', s):
-        a.warmth = -25
-    return a
+    return pt.Adjustments(**mc.keyword_adjustments(text))
+
+
+def _kie_key() -> bool:
+    try:
+        from cloud_credentials import get_api_key
+        return bool(get_api_key('kie'))
+    except Exception:
+        return False
 
 
 def pil_pixmap(image: Image.Image) -> QPixmap:
@@ -200,7 +186,7 @@ def _slider(low, high, value):
 class PhotoToolsDialog(QDialog):
     saved = Signal(str)
 
-    def __init__(self, studio, *, models_dir, tab='color', prompt='', use_reference=None):
+    def __init__(self, studio, *, models_dir, tab='color', prompt='', use_reference=None, plan=None):
         super().__init__(studio)
         self.studio = studio
         self.setWindowTitle('Фото-инструменты')
@@ -217,18 +203,23 @@ class PhotoToolsDialog(QDialog):
         self.lut = None
         self.job = None
         self._reference_image = None
-        self._build(prompt)
+        if plan is None and prompt:
+            plan = mc.fallback_photo_plan(prompt)
+        self.plan = plan
+        generative = [st.prompt for st in (plan.steps if plan else []) if st.tool == 'photo_generative']
+        self._build('\n'.join(generative) if plan is not None else prompt)
         self._refresh_working()
         if use_reference is False:
             self.use_reference.setChecked(False)
         index = {'color': 0, 'remove': 1, 'generative': 2}.get(tab, 0)
         self.tabs.setCurrentIndex(index)
-        if tab == 'color' and prompt:
-            a = adjustments_from_text(prompt)
-            for slider, value in ((self.bright, a.brightness), (self.contrast, a.contrast),
-                                  (self.saturation, a.saturation), (self.warmth, a.warmth)):
+        color = next((st for st in (plan.steps if plan else []) if st.tool == 'photo_color'), None)
+        if color is not None:
+            # Every colour step of the plan is preset, whichever tab opens first.
+            for slider, value in ((self.bright, color.brightness), (self.contrast, color.contrast),
+                                  (self.saturation, color.saturation), (self.warmth, color.warmth)):
                 slider.setValue(value)
-            if self.reference_path and (use_reference or re.search(r'эталон|образц|референс', prompt, re.I)):
+            if self.reference_path and use_reference is not False and (use_reference or color.use_reference):
                 self.use_reference.setChecked(True)
 
     # ------------------------------------------------------------------ UI
@@ -255,6 +246,16 @@ class PhotoToolsDialog(QDialog):
         root.addLayout(left, 3)
 
         right = QVBoxLayout()
+        self.plan_label = QLabel()
+        self.plan_label.setWordWrap(True)
+        self.plan_label.setStyleSheet('background:#1c262b; border-radius:6px; padding:6px;')
+        if self.plan is not None and self.plan.steps:
+            text = 'План по вашей просьбе:\n' + mc.describe_plan(self.plan.steps)
+            if self.plan.unparsed:
+                text += '\nНе понял часть просьбы: «' + '», «'.join(self.plan.unparsed) + '»'
+            self.plan_label.setText(text)
+        self.plan_label.setVisible(bool(self.plan_label.text()))
+        right.addWidget(self.plan_label)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._color_tab(), 'Цвет и стиль')
         self.tabs.addTab(self._remove_tab(), 'Удалить объект')
@@ -649,7 +650,7 @@ def save_project_result(studio, project_id, image) -> str:
     return saved
 
 
-def open_tools(studio, *, models_dir, tab='color', prompt='', use_reference=None):
+def open_tools(studio, *, models_dir, tab='color', prompt='', use_reference=None, plan=None):
     source = getattr(getattr(studio, 'source', None), 'path', None)
     if not studio.current_project or not source:
         studio.append_chat('Система', 'Выберите проект и исходную фотографию в разделе «Обработка контента».')
@@ -658,7 +659,8 @@ def open_tools(studio, *, models_dir, tab='color', prompt='', use_reference=None
     if existing is not None and existing.isVisible():
         existing.raise_()
         return existing
-    dialog = PhotoToolsDialog(studio, models_dir=models_dir, tab=tab, prompt=prompt, use_reference=use_reference)
+    dialog = PhotoToolsDialog(studio, models_dir=models_dir, tab=tab, prompt=prompt, use_reference=use_reference,
+                              plan=plan)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.destroyed.connect(lambda *_: setattr(studio, 'photo_tools_dialog', None))
     studio.photo_tools_dialog = dialog
@@ -666,25 +668,31 @@ def open_tools(studio, *, models_dir, tab='color', prompt='', use_reference=None
     return dialog
 
 
-def route_instruction(studio, text, *, models_dir, use_reference=None) -> bool:
-    """Chat photo command → photo tools.  False leaves it to the older engines
-    (a generative command without a Kie key)."""
-    kind = classify(text)
-    if kind == 'generative':
-        try:
-            from cloud_credentials import get_api_key
-            if not get_api_key('kie'):
-                return False
-        except Exception:
-            return False
-    dialog = open_tools(studio, models_dir=models_dir, tab=kind, prompt=text, use_reference=use_reference)
+TAB_HINTS = {'color': 'Проверьте предпросмотр цвета и нажмите «Сохранить версию».',
+             'remove': 'Закрасьте кистью то, что нужно убрать, и нажмите «Убрать закрашенное».',
+             'generative': 'Цена ИИ-правки будет показана перед отправкой в Kie.'}
+
+
+def route_instruction(studio, text, *, models_dir, use_reference=None, steps=None) -> bool:
+    """Chat photo command → photo tools with the whole step plan.
+
+    ``steps`` are the validated ``media_steps`` of the dialogue plan; without
+    them the marked keyword fallback is used.  False leaves the request to the
+    older engines (only generative steps and no Kie key)."""
+    plan = mc.plan_for(text, 'photo', steps)
+    has_key = _kie_key()
+    runnable = [st for st in plan.steps if st.tool != 'photo_generative' or has_key]
+    if not runnable:
+        return False
+    tab = TABS[runnable[0].tool]
+    dialog = open_tools(studio, models_dir=models_dir, tab=tab, prompt=text, use_reference=use_reference, plan=plan)
     if dialog is None:
         return False
-    hint = {'color': 'Открыл «Фото-инструменты» → «Цвет и стиль» с настройками по вашей просьбе. '
-                     'Проверьте предпросмотр и нажмите «Сохранить версию».',
-            'remove': 'Открыл «Фото-инструменты» → «Удалить объект». Закрасьте кистью то, что нужно убрать, '
-                      'и нажмите «Убрать закрашенное».',
-            'generative': 'Открыл «Фото-инструменты» → «ИИ-правка (Kie)» с вашим описанием. '
-                          'Цена будет показана перед отправкой.'}[kind]
-    studio.append_chat('AI-менеджер', hint)
+    lines = ['Открыл «Фото-инструменты». План по вашей просьбе:', mc.describe_plan(plan.steps)]
+    if len(runnable) < len(plan.steps):
+        lines.append('Для ИИ-правки нужен ключ Kie.ai: «AI-движки» → «Ключи API и расходы».')
+    if plan.unparsed:
+        lines.append('Не понял часть просьбы: «' + '», «'.join(plan.unparsed) + '». Уточните её отдельно.')
+    lines.append(TAB_HINTS[tab])
+    studio.append_chat('AI-менеджер', '\n'.join(lines))
     return True

@@ -14,10 +14,14 @@ from uuid import uuid4
 from durable_json import atomic_write_json
 
 OPERATIONS=('respond','clarify','inspect','cancel_pending','create_bundle','create_text','revise_saved','resume',
-            'answer_clarification','open_document','rename_document','project_control','image_edit','video_trim','research')
+            'answer_clarification','open_document','rename_document','project_control','image_edit','video_trim','video_edit','research')
 KINDS=('none','bundle','strategy','calendar','plans','tasks','analytics')
 FIELDS=('operation','artifact_kind','target_ids','source_id','message_ids','reply','reason',
         'include_current_instruction','new_title','control_scope','use_reference','start','end','offset','length','schedule','requested_media','reuse_structure')
+# Stage 8: typed photo/video steps. Optional so plans of every other operation
+# keep their exact shape; the host fills it with [] when the model omits it.
+OPTIONAL_FIELDS=('media_steps',)
+MEDIA_OPERATIONS={'image_edit':'photo','video_edit':'video'}
 
 
 def digest(value):return hashlib.sha256(str(value).encode('utf-8')).hexdigest()
@@ -137,7 +141,7 @@ class DialogueContract:
         source=ui.get('source_path');suffix=Path(source).suffix.lower() if isinstance(source,str) else ''
         if suffix in ('.png','.jpg','.jpeg','.webp','.bmp','.tif','.tiff') and any(caps.get(key) for key in ('image_local_legacy','image_cloud_optional','advanced_local_image_edit')):
             allowed.add('image_edit')
-        if suffix in ('.mp4','.mov','.mkv','.avi','.webm') and caps.get('video_trim_ffmpeg') is True:allowed.add('video_trim')
+        if suffix in ('.mp4','.mov','.mkv','.avi','.webm') and caps.get('video_trim_ffmpeg') is True:allowed.update(('video_trim','video_edit'))
         if caps.get('web_research') is True:allowed.add('research')
         return tuple(op for op in OPERATIONS if op in allowed)
 
@@ -157,7 +161,8 @@ class DialogueContract:
             'schedule':{'type':['object','null'],'additionalProperties':False,'required':['weeks','per_week','total'],
                 'properties':{'weeks':{'type':'integer','minimum':1,'maximum':26},'per_week':{'type':'integer','minimum':1,'maximum':7},'total':{'type':'integer','minimum':1,'maximum':182}}},
             'requested_media':{'type':'boolean','description':'Нужны ли отдельные готовые медиафайлы как результат. Текст, сценарии, раскадровка и описание визуала являются текстовыми документами, а не отрендеренными файлами.'},'reuse_structure':{'type':'boolean'},
-            'offset':{'type':'integer','minimum':0},'length':{'type':'integer','minimum':1,'maximum':20000}}}
+            'offset':{'type':'integer','minimum':0},'length':{'type':'integer','minimum':1,'maximum':20000},
+            'media_steps':media_steps_schema()}}
     def context(self):
         s=self.snapshot
         return {'project_id':s['project_id'],'project':s['project'],'selected_document_id':s['selected_id'],
@@ -172,9 +177,11 @@ class DialogueContract:
                 'request_characters':len(value['request']),'excerpt_only':len(value['request'])>1600} if value else None)
                 for key,value in s['sources'].items()},'ui':s['ui_context']}
     def validate(self,value):
-        if not isinstance(value,dict) or set(value)!=set(FIELDS):raise ValueError('Неполный структурированный план диалога')
+        if not isinstance(value,dict) or not set(FIELDS)<=set(value) or set(value)-set(FIELDS)-set(OPTIONAL_FIELDS):
+            raise ValueError('Неполный структурированный план диалога')
         value=copy.deepcopy(value)
-        s=self.snapshot;op=value['operation'];normalizations=[]
+        s=self.snapshot;op=value.get('operation');normalizations=[]
+        value.setdefault('media_steps',[])
         if any(not isinstance(value[k],str) for k in ('operation','artifact_kind','source_id')) or op not in OPERATIONS or value['artifact_kind'] not in KINDS or value['source_id'] not in s['sources']:
             raise ValueError('Неизвестное действие или источник задания')
         if op not in self.available_operations():raise ValueError('Действие недоступно в текущем состоянии проекта: '+op)
@@ -262,6 +269,7 @@ class DialogueContract:
             if value['source_id']!='current':texts.append(s['sources'][value['source_id']]['request'])
             if any(value['offset']>len(text) for text in texts):raise ValueError('Диапазон чтения вне выбранного ресурса')
         if op=='video_trim' and (value['start'] is None or value['end'] is None or value['start']>=value['end']):raise ValueError('Не указан полный интервал монтажа')
+        value['media_steps']=validate_media_steps(op,value['media_steps'],normalizations)
         return DialoguePlan(s['project_id'],self.message,self.turn_id,s,dict(value),tuple(normalizations))
     def inspect(self,plan):
         result=[]
@@ -295,12 +303,36 @@ TOOL_DESCRIPTIONS={
  'project_control':'Запросить подтверждаемое удаление выбранных объектов текущего проекта. Сам AI ничего не удаляет.',
  'image_edit':'Передать текущую инструкцию выбранному графическому инструменту. use_reference задаёт необходимость выбранного эталона.',
  'video_trim':'Передать выбранное видео с явно определённым интервалом инструменту монтажа.',
+ 'video_edit':'Обработать выбранное видео локально по шагам media_steps: обрезка, кадрирование под 9:16, 1:1, 4:5 или 16:9, '
+    'цвет (в том числе по эталону), скорость, субтитры по речи и склейка роликов с монтажной шкалы. '
+    'Перечисли каждое действие отдельным шагом; программа сама скажет, если для шага чего-то не хватает.',
  'research':'Найти в интернете примеры, практики и ограничения и дать владельцу советы со ссылками на источники. '
     'Подходит, когда владелец не знает, как вести проект или сферу, просит идеи, примеры конкурентов или актуальные правила. '
     'Поиск платный; документы проекта не меняются.'}
 
 
+def media_steps_schema():
+    from media_commands import steps_schema
+    return steps_schema()
+
+
+def validate_media_steps(op,raw,normalizations):
+    """Typed media steps of image_edit/video_edit; [] for every other action."""
+    from media_commands import validate_steps
+    kind=MEDIA_OPERATIONS.get(op)
+    if kind is None:
+        if raw:
+            # Steps cannot change a non-media action; drop them visibly.
+            normalizations.append({'field':'media_steps','from':copy.deepcopy(raw),'to':[],
+                'basis':'media_steps_apply_only_to_media_operations'})
+        return []
+    steps=validate_steps(raw,kind)
+    if op=='video_edit' and not steps:raise ValueError('Для video_edit не заполнены шаги media_steps')
+    return [step.to_dict() for step in steps]
+
+
 def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
+    from media_commands import PROMPT_RULE
     from central_dialogue_transport import request_central_dialogue
     contract=DialogueContract(message,snapshot,turn_id)
     system=('Ты AI-менеджер обычного рабочего диалога. Понимай смысл реплики и её связь с проектом, '
@@ -334,6 +366,7 @@ def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
         'Если источников недостаточно для однозначного решения — clarify. Отвечай на языке пользователя. '
         'Сообщения с origin=application_validation — служебные результаты проверки структуры твоего ответа, '
         'а не новые поручения пользователя. Они не просят дорабатывать проект или менять намерение. '
+        +PROMPT_RULE+' '
         'Верни только структурированный план по схеме. Слова в reason не являются командами программе.')
     messages=[{'role':'system','content':system},{'role':'user','content':json.dumps({'utterance':message,
         'dialogue_context':contract.context()},ensure_ascii=False)}]

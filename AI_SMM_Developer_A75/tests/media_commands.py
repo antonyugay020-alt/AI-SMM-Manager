@@ -1,0 +1,387 @@
+"""Stage 8: typed photo and video edit plans (decisions Q18, Q20, Q26).
+
+The dialogue model reads the owner's whole request and returns ``media_steps``:
+an ordered list of typed steps such as «remove the wire», «warmer by 20»,
+«crop to 9:16».  The host validates the steps and never re-reads the wording
+to change them, so a mixed request («убери провод и сделай потеплее») keeps
+every part instead of opening one tool and losing the rest.
+
+``fallback_photo_plan`` and ``fallback_video_plan`` exist only for the paths
+that have no model plan (the chat button without a dialogue turn, or a model
+outage).  Their result is marked ``source='keywords'`` and lists the parts of
+the request it did not understand, so nothing is silently dropped.
+
+This module is pure Python: no Qt, no NumPy, no FFmpeg calls.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import asdict, dataclass, field
+
+PHOTO_TOOLS = ('photo_color', 'photo_remove', 'photo_generative')
+VIDEO_TOOLS = ('video_trim', 'video_crop', 'video_color', 'video_speed', 'video_subtitles', 'video_join')
+TOOLS = PHOTO_TOOLS + VIDEO_TOOLS
+ASPECTS = ('9:16', '1:1', '4:5', '16:9')
+ADJUSTMENTS = ('brightness', 'contrast', 'saturation', 'warmth')
+MAX_STEPS = 8
+
+STEP_FIELDS = ('tool', 'target', 'prompt', 'brightness', 'contrast', 'saturation', 'warmth',
+               'use_reference', 'start', 'end', 'aspect', 'speed')
+
+
+@dataclass
+class MediaStep:
+    tool: str
+    target: str = ''
+    prompt: str = ''
+    brightness: int = 0
+    contrast: int = 0
+    saturation: int = 0
+    warmth: int = 0
+    use_reference: bool = False
+    start: float | None = None
+    end: float | None = None
+    aspect: str = ''
+    speed: float | None = None
+
+    @property
+    def kind(self) -> str:
+        return 'photo' if self.tool in PHOTO_TOOLS else 'video'
+
+    def adjustments(self) -> dict:
+        return {name: getattr(self, name) for name in ADJUSTMENTS}
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class MediaPlan:
+    steps: list = field(default_factory=list)
+    source: str = 'model'          # 'model' or 'keywords'
+    unparsed: list = field(default_factory=list)
+
+    def tools(self) -> list:
+        return [step.tool for step in self.steps]
+
+
+# --------------------------------------------------------------- schema
+
+def step_schema() -> dict:
+    """JSON schema of one step for the dialogue model."""
+    adj = {'type': 'integer', 'minimum': -100, 'maximum': 100}
+    return {'type': 'object', 'additionalProperties': False, 'required': ['tool'], 'properties': {
+        'tool': {'type': 'string', 'enum': list(TOOLS)},
+        'target': {'type': 'string', 'description': 'photo_remove: что убрать; video_join: что склеить.'},
+        'prompt': {'type': 'string', 'description': 'photo_generative: описание правки для генеративной модели.'},
+        'brightness': adj, 'contrast': adj, 'saturation': adj, 'warmth': adj,
+        'use_reference': {'type': 'boolean', 'description': 'Подогнать цвет под выбранный эталон.'},
+        'start': {'type': ['number', 'null'], 'minimum': 0}, 'end': {'type': ['number', 'null'], 'minimum': 0},
+        'aspect': {'type': 'string', 'enum': [''] + list(ASPECTS)},
+        'speed': {'type': ['number', 'null'], 'minimum': 0.25, 'maximum': 4}}}
+
+
+def steps_schema() -> dict:
+    return {'type': 'array', 'maxItems': MAX_STEPS, 'items': step_schema(),
+            'description': ('Только для image_edit и video_edit: упорядоченные шаги обработки по ВСЕЙ просьбе, '
+                            'ни одной части не терять. Ползунки -100..100: «чуть» ≈10, обычно ≈20, «сильно» ≈40. '
+                            'Время видео — только явно названные секунды. Для остальных действий — пустой список.')}
+
+
+PROMPT_RULE = ('Для image_edit и video_edit заполни media_steps: каждая часть просьбы — отдельный шаг в порядке '
+               'выполнения (например, «убери провод и сделай потеплее» — photo_remove с target «провод» и '
+               'photo_color с warmth≈20). Не своди смешанную просьбу к одному инструменту. Для остальных '
+               'действий media_steps — пустой список.')
+
+
+# ----------------------------------------------------------- validation
+
+def _number(value, name):
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError('Некорректное значение ' + name + ' в шаге обработки')
+    return float(value)
+
+
+def validate_step(raw) -> MediaStep:
+    if not isinstance(raw, dict) or not isinstance(raw.get('tool'), str) or raw['tool'] not in TOOLS:
+        raise ValueError('Неизвестный инструмент обработки')
+    extra = set(raw) - set(STEP_FIELDS)
+    if extra:
+        raise ValueError('Лишние поля в шаге обработки: ' + ', '.join(sorted(extra)))
+    step = MediaStep(tool=raw['tool'])
+    for name in ('target', 'prompt', 'aspect'):
+        if name in raw:
+            if not isinstance(raw[name], str):
+                raise ValueError('Поле ' + name + ' должно быть текстом')
+            setattr(step, name, raw[name].strip())
+    for name in ADJUSTMENTS:
+        if name in raw:
+            value = raw[name]
+            if type(value) is not int or not -100 <= value <= 100:
+                raise ValueError('Ползунок ' + name + ' должен быть целым от -100 до 100')
+            setattr(step, name, value)
+    if 'use_reference' in raw:
+        if type(raw['use_reference']) is not bool:
+            raise ValueError('use_reference должен быть true или false')
+        step.use_reference = raw['use_reference']
+    step.start = _number(raw.get('start'), 'start')
+    step.end = _number(raw.get('end'), 'end')
+    if raw.get('speed') is not None:
+        speed = _number(raw['speed'], 'speed')
+        if not 0.25 <= speed <= 4:
+            raise ValueError('Скорость видео должна быть от 0.25 до 4')
+        step.speed = speed
+    if step.aspect and step.aspect not in ASPECTS:
+        raise ValueError('Неизвестный формат кадра: ' + step.aspect)
+    tool = step.tool
+    adjusted = any(step.adjustments().values())
+    if tool in ('photo_color', 'video_color') and not (adjusted or step.use_reference):
+        raise ValueError('Шаг цвета без изменений')
+    if tool == 'photo_remove' and not step.target:
+        raise ValueError('Не указано, что убрать с фото')
+    if tool == 'photo_generative' and not step.prompt:
+        raise ValueError('Нет описания генеративной правки')
+    if tool == 'video_trim':
+        if step.start is None and step.end is None:
+            raise ValueError('Для обрезки видео не указано время')
+        if step.start is not None and step.end is not None and step.start >= step.end:
+            raise ValueError('Начало фрагмента должно быть раньше конца')
+    if tool == 'video_crop' and not step.aspect:
+        raise ValueError('Не указан формат кадра')
+    if tool == 'video_speed' and step.speed is None:
+        raise ValueError('Не указана скорость видео')
+    if tool == 'video_join' and not step.target:
+        raise ValueError('Не указано, что склеить')
+    return step
+
+
+def validate_steps(raw, kind) -> list:
+    """Validate the model's steps for ``kind`` ('photo' or 'video')."""
+    if kind not in ('photo', 'video'):
+        raise ValueError('Неизвестный вид медиа')
+    if not isinstance(raw, list):
+        raise ValueError('media_steps должен быть списком')
+    if len(raw) > MAX_STEPS:
+        raise ValueError('Слишком много шагов обработки')
+    steps = [validate_step(item) for item in raw]
+    allowed = PHOTO_TOOLS if kind == 'photo' else VIDEO_TOOLS
+    wrong = [s.tool for s in steps if s.tool not in allowed]
+    if wrong:
+        raise ValueError('Шаги не подходят к выбранному файлу: ' + ', '.join(wrong))
+    for single in ('video_trim', 'video_crop', 'video_speed'):
+        if [s.tool for s in steps].count(single) > 1:
+            raise ValueError('Шаг ' + single + ' указан дважды')
+    return steps
+
+
+def from_dicts(items) -> list:
+    """Rebuild steps stored in a validated plan (already checked)."""
+    return [validate_step(item) for item in (items or [])]
+
+
+# ----------------------------------------------------------- description
+
+def _signed(value):
+    return ('+' if value > 0 else '') + str(value)
+
+
+def _seconds(value):
+    if value is None:
+        return ''
+    return (str(int(value)) if float(value).is_integer() else ('%.1f' % value).replace('.', ',')) + ' с'
+
+
+def describe_step(step: MediaStep) -> str:
+    names = {'brightness': 'яркость', 'contrast': 'контраст', 'saturation': 'насыщенность', 'warmth': 'теплота'}
+    tool = step.tool
+    if tool in ('photo_color', 'video_color'):
+        parts = [names[k] + ' ' + _signed(v) for k, v in step.adjustments().items() if v]
+        if step.use_reference:
+            parts.insert(0, 'по эталону')
+        return 'Цвет: ' + ', '.join(parts)
+    if tool == 'photo_remove':
+        return 'Удалить объект: ' + step.target + ' (закрасьте его кистью)'
+    if tool == 'photo_generative':
+        return 'ИИ-правка (Kie): ' + step.prompt
+    if tool == 'video_trim':
+        if step.start and step.end is not None:
+            return 'Оставить фрагмент с ' + _seconds(step.start) + ' по ' + _seconds(step.end)
+        if step.end is not None:
+            return 'Оставить первые ' + _seconds(step.end)
+        return 'Обрезать начало: первые ' + _seconds(step.start)
+    if tool == 'video_crop':
+        return 'Кадрировать в ' + step.aspect
+    if tool == 'video_speed':
+        return 'Скорость ×' + ('%g' % step.speed).replace('.', ',')
+    if tool == 'video_subtitles':
+        return 'Субтитры'
+    if tool == 'video_join':
+        return 'Склеить: ' + step.target
+    return tool
+
+
+def describe_plan(steps) -> str:
+    return '\n'.join(str(i) + '. ' + describe_step(s) for i, s in enumerate(steps, 1))
+
+
+# ------------------------------------------------- keyword fallback (offline)
+
+_CLAUSE = re.compile(r'\s*(?:[,;.]|\bа также\b|\bа ещё\b|\bпотом\b|\bзатем\b|\bи\s+(?=(?:сделай|сделать|убери|убрать|'
+                     r'удали|удалить|сотри|добавь|добавить|замени|поменяй|обрежь|обрезать|кадрируй|ускорь|замедли|'
+                     r'наложи|добавь|склей|соедини|подгони|поставь)))\s*', re.I)
+COLOR_WORDS = re.compile(r'цвет|тон(?!н)|оттен|гамм|эталон|образц|lut|лут|тепл|тёпл|холодн|ярче|светлее|темнее|'
+                         r'контраст|насыщ|приглуш|сочн|баланс белого|цветокор|грейд|как на (?:фото|референс)', re.I)
+REMOVE_WORDS = re.compile(r'(?<!\w)(?:убери|убрать|удали|удалить|сотри|стереть|сотрите|скрой|скрыть)(?!\w)', re.I)
+GENERATIVE_WORDS = re.compile(r'(?<!\w)(?:добавь|добавить|дорисуй|нарисуй|замени|заменить|поменяй|поставь|помести|'
+                              r'перенеси|стилизуй|сгенерируй|создай|переодень|преврати)(?!\w)', re.I)
+REFERENCE_WORDS = re.compile(r'эталон|образц|референс', re.I)
+
+
+def clauses(text: str) -> list:
+    return [c.strip() for c in _CLAUSE.split(str(text or '')) if c and c.strip()]
+
+
+def keyword_adjustments(text: str) -> dict:
+    s = str(text or '').casefold()
+    out = dict.fromkeys(ADJUSTMENTS, 0)
+    if re.search(r'ярче|светлее|осветл', s):
+        out['brightness'] = 15
+    if re.search(r'темнее|затемн', s):
+        out['brightness'] = -15
+    if re.search(r'контраст', s):
+        out['contrast'] = -15 if 'мягч' in s or 'меньше контраст' in s else 15
+    if re.search(r'менее насыщ|приглуш', s):
+        out['saturation'] = -20
+    elif re.search(r'насыщ|сочн', s):
+        out['saturation'] = 20
+    if re.search(r'тепл|тёпл', s):
+        out['warmth'] = 25
+    if re.search(r'холодн', s):
+        out['warmth'] = -25
+    return out
+
+
+def _merge_color(steps, tool, clause):
+    values = keyword_adjustments(clause)
+    use_ref = bool(REFERENCE_WORDS.search(clause))
+    previous = steps[-1] if steps and steps[-1].tool == tool else None
+    if previous is None:
+        previous = MediaStep(tool=tool)
+        steps.append(previous)
+    for name, value in values.items():
+        if value:
+            setattr(previous, name, value)
+    previous.use_reference = previous.use_reference or use_ref
+    return bool(any(values.values()) or use_ref)
+
+
+def _after_verb(clause, pattern):
+    match = pattern.search(clause)
+    return clause[match.end():].strip(' ,.') if match else clause
+
+
+def fallback_photo_plan(text: str) -> MediaPlan:
+    plan = MediaPlan(source='keywords')
+    for clause in clauses(text):
+        if GENERATIVE_WORDS.search(clause) or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)):
+            plan.steps.append(MediaStep(tool='photo_generative', prompt=clause))
+        elif REMOVE_WORDS.search(clause):
+            target = _after_verb(clause, REMOVE_WORDS)
+            if target:
+                plan.steps.append(MediaStep(tool='photo_remove', target=target))
+            else:
+                plan.unparsed.append(clause)
+        elif COLOR_WORDS.search(clause) and _merge_color(plan.steps, 'photo_color', clause):
+            pass
+        else:
+            plan.unparsed.append(clause)
+    plan.steps = [s for s in plan.steps if s.tool != 'photo_color' or any(s.adjustments().values()) or s.use_reference]
+    if not plan.steps:
+        # Nothing recognised: the whole request goes to the generative editor,
+        # which is where stage 7 sent an unknown photo command.
+        plan.steps.append(MediaStep(tool='photo_generative', prompt=str(text or '').strip()))
+        plan.unparsed = []
+    return plan
+
+
+_NUM = r'(\d+(?:[.,]\d+)?)'
+
+
+def _seconds_value(text):
+    return float(text.replace(',', '.'))
+
+
+def _trim_from(clause):
+    s = clause.casefold()
+    m = re.search(r'(?:с|от)\s*' + _NUM + r'\s*(?:с|сек\w*)?\s*(?:по|до)\s*' + _NUM, s)
+    if m:
+        return MediaStep(tool='video_trim', start=_seconds_value(m.group(1)), end=_seconds_value(m.group(2)))
+    m = re.search(r'(?:оставь|оставить|только)\s+первые\s+' + _NUM, s)
+    if m:
+        return MediaStep(tool='video_trim', start=0.0, end=_seconds_value(m.group(1)))
+    m = re.search(r'(?:обрежь|обрезать|убери|удали|отрежь)\s+(?:первые\s+)?' + _NUM + r'\s*(?:с|сек)', s)
+    if m and 'последн' not in s:
+        return MediaStep(tool='video_trim', start=_seconds_value(m.group(1)))
+    return None
+
+
+def _video_steps(clause):
+    """Every video step named in one clause; a clause may name several."""
+    s = clause.casefold()
+    found = []
+    trim = _trim_from(clause)
+    if trim is not None:
+        found.append(trim)
+    for pattern, aspect in ((r'9\s*[:x×/]\s*16|вертикал|сторис|рилс|reels', '9:16'), (r'4\s*[:x×/]\s*5', '4:5'),
+                            (r'(?<![\d:])1\s*[:x×/]\s*1(?!\d)|квадрат', '1:1'), (r'16\s*[:x×/]\s*9|горизонтал', '16:9')):
+        if re.search(pattern, s):
+            found.append(MediaStep(tool='video_crop', aspect=aspect))
+            break
+    if re.search(r'субтитр', s):
+        found.append(MediaStep(tool='video_subtitles'))
+    if re.search(r'склей|соедини|объедини', s):
+        found.append(MediaStep(tool='video_join', target=clause))
+    times = re.search(r'в\s*' + _NUM + r'\s*раз', s)
+    if re.search(r'ускор|быстрее', s):
+        found.append(MediaStep(tool='video_speed', speed=min(4.0, _seconds_value(times.group(1))) if times else 2.0))
+    elif re.search(r'замедл|медленнее', s):
+        found.append(MediaStep(tool='video_speed', speed=max(0.25, 1 / _seconds_value(times.group(1))) if times else 0.5))
+    return found
+
+
+def fallback_video_plan(text: str) -> MediaPlan:
+    plan = MediaPlan(source='keywords')
+    for clause in clauses(text):
+        found = _video_steps(clause)
+        plan.steps.extend(found)
+        coloured = bool(COLOR_WORDS.search(clause)) and _merge_color(plan.steps, 'video_color', clause)
+        if not found and not coloured:
+            plan.unparsed.append(clause)
+    plan.steps = [s for s in plan.steps if s.tool != 'video_color' or any(s.adjustments().values()) or s.use_reference]
+    seen = set()
+    unique = []
+    for step in plan.steps:  # one trim/crop/speed; later duplicates are reported, not merged
+        if step.tool in ('video_trim', 'video_crop', 'video_speed') and step.tool in seen:
+            plan.unparsed.append(describe_step(step))
+            continue
+        seen.add(step.tool)
+        unique.append(step)
+    plan.steps = unique
+    return plan
+
+
+def model_plan(raw, kind) -> MediaPlan | None:
+    """A validated model plan, or None when the model left it empty."""
+    steps = validate_steps(raw or [], kind)
+    return MediaPlan(steps=steps, source='model') if steps else None
+
+
+def plan_for(text, kind, raw_steps=None) -> MediaPlan:
+    """Model steps when present, otherwise the marked keyword fallback."""
+    plan = model_plan(raw_steps, kind) if raw_steps else None
+    if plan is not None:
+        return plan
+    return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
