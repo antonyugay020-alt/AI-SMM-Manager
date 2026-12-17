@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 3,
+    "current": 4,
     "total": 11,
-    "name": "Assistant done: Claude coordinator, task card, project rules, web research, Claude author with Claude reviewers"
+    "name": "Voice done: push-to-talk (🎤 / F9), conversation mode with spoken replies, barge-in and «стоп»; faster-whisper and Piper run locally"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -22,6 +22,9 @@
     "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
     "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat",
     "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
-    "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)"
+    "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)",
+    "Voice: real Piper→Whisper round trip verified on Linux CPU (whisper small); microphone, speakers, F9 and CUDA recognition are verified only by the owner checklist on Windows",
+    "Voice: on first use Whisper downloads its model (small ≈ 0.5 GB, medium ≈ 1.5 GB) and the Piper voice is downloaded from the voice settings (≈ 60 MB)",
+    "Launcher: release_guard verify-tree blocks a plain git checkout because PACKAGE_MANIFEST.json is written only when a build is packaged; run the program from a packaged build"
   ]
 }
