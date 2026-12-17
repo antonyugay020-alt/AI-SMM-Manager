@@ -1,0 +1,12 @@
+# Graphify: index each module once.
+# AI_SMM_Developer_A75/*.py and the runtime copies in its tests/ folder are
+# byte-identical mirrors of AI_SMM_Work_Architecture_A75 (ci/verify_tree.py
+# enforces this), so they are skipped; the real test modules stay indexed.
+AI_SMM_Developer_A75/*.py
+AI_SMM_Developer_A75/tests/*.py
+!AI_SMM_Developer_A75/tests/test_*.py
+!AI_SMM_Developer_A75/tests/conftest.py
+AI_SMM_Developer_A75/tests/*.md
+AI_SMM_Developer_A75/tests/*.txt
+bootstrap/
+graphify-out/

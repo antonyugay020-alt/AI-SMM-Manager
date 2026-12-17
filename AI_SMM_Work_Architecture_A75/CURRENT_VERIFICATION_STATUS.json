@@ -1,22 +1,22 @@
 {
-  "status": "NOT_RELEASE",
-  "windows_e2e": "BLOCKED",
-  "ten_clean_windows_cycles": 0,
-  "source": "AI_SMM_TEN_FULL_QA_RESULTS.rar, run_01",
-  "windows_defects_addressed": [
-    "Windows fsync on read-only handle in artifact staging and deletion backup",
-    "Developer root module layout expected by the test runner",
-    "GUI diagnostic snapshots available before/during worker and after outer timeout"
-  ],
+  "status": "IN_DEVELOPMENT",
+  "target": "1.0",
+  "updated": "2026-12-17",
+  "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
+  "stage": {
+    "current": 1,
+    "total": 11,
+    "name": "Project rules, decisions of December 2026, simplified CI, Graphify"
+  },
+  "previous_policy": {
+    "ten_clean_windows_cycles_required": false,
+    "note": "The 10/10 Windows E2E gate was withdrawn by the owner on 2026-12-17 (decision Q1). The last recorded result under it was 0/10."
+  },
   "python_regression": {
-    "test_modules": 255,
-    "passed": 2048,
-    "subtests_passed": 981,
-    "shards": 4
+    "last_known_main": "AI SMM / Cross-platform regression passed on main, run 42271570546 (2026-11-06)"
   },
   "unresolved": [
-    "Independent editor quality failures in live workflows require fresh live re-evaluation",
-    "Full native Windows GUI workflow completion is unverified",
-    "No Windows E2E PASS or consecutive clean cycles"
+    "Owner checklist on Windows/RTX 2080 SUPER not yet run for any 1.0 build",
+    "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests"
   ]
 }

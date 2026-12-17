@@ -22,3 +22,6 @@ review_input.diff
 node_modules/
 *.log
 .DS_Store
+
+# Graphify knowledge graph: rebuilt locally (graphify update .), ~30 MB
+graphify-out/
