@@ -1598,38 +1598,41 @@ class Studio(QMainWindow):
         self.document_list.setMinimumWidth(180)
         self.document_split.addWidget(self.document_list)
         doc_buttons = QHBoxLayout()
-        new_doc = QPushButton('+ Создать документ')
+        new_doc = QPushButton('+ Создать')
         new_doc.clicked.connect(self.create_manager_document)
         doc_buttons.addWidget(new_doc)
-        save_doc = QPushButton('Сохранить изменения')
+        save_doc = QPushButton('Сохранить')
         save_doc.clicked.connect(self.save_manager_document)
         doc_buttons.addWidget(save_doc)
         export_btn = QPushButton('Экспорт PDF')
         export_btn.clicked.connect(self.export_active_document)
         doc_buttons.addWidget(export_btn)
-        self.revise_ai_button=QPushButton('Доработать комплект')
+        self.revise_ai_button=QPushButton('Доработать')
         self.revise_ai_button.setToolTip('Проверить и доработать комплект по сохранённому исходному заданию. Создаётся новая редакция.')
         self.revise_ai_button.clicked.connect(self.revise_saved_ai_task)
         doc_buttons.addWidget(self.revise_ai_button)
-        move_doc = QPushButton('Переместить в раздел…')
+        # Second row: the toolbar does not fit one line next to the AI panel.
+        doc_buttons_more = QHBoxLayout()
+        move_doc = QPushButton('В раздел…')
         move_doc.clicked.connect(self.move_manager_document)
-        doc_buttons.addWidget(move_doc)
-        delete_doc = QPushButton('Удалить документ')
+        doc_buttons_more.addWidget(move_doc)
+        delete_doc = QPushButton('Удалить')
         delete_doc.setToolTip('Удаляет только выбранный документ текущего проекта')
         delete_doc.clicked.connect(self.delete_manager_document)
-        doc_buttons.addWidget(delete_doc)
+        doc_buttons_more.addWidget(delete_doc)
         self.delete_doc_button = delete_doc
         rename_doc = QPushButton('Переименовать')
         rename_doc.clicked.connect(self.rename_manager_document)
-        doc_buttons.addWidget(rename_doc)
+        doc_buttons_more.addWidget(rename_doc)
         self.document_detail = QWidget()
         self.document_detail_layout = QVBoxLayout(self.document_detail)
         self.document_detail_layout.addLayout(doc_buttons)
+        self.document_detail_layout.addLayout(doc_buttons_more)
         self.document_title = QLineEdit()
         self.document_title.setPlaceholderText('Название документа')
         self.document_detail_layout.addWidget(self.document_title)
         from document_links_ui import LinkedDocuments
-        self.linked_docs = LinkedDocuments(self, doc_buttons, self.document_detail_layout)
+        self.linked_docs = LinkedDocuments(self, doc_buttons_more, self.document_detail_layout)
         self.document_editor = QTextEdit()
         self.document_editor.setPlaceholderText('План, стратегия, этапы, KPI, схема Mermaid или другой рабочий материал…')
         self.document_views = QTabWidget()
@@ -1650,6 +1653,8 @@ class Studio(QMainWindow):
         self.document_views.addTab(self.document_table, 'Таблица данных')
         self.document_views.currentChanged.connect(self.refresh_document_diagram)
         self.document_views.currentChanged.connect(self.refresh_document_preview)
+        from document_views import DocumentViews
+        self.kind_views = DocumentViews(self, self.document_views, self.document_views.count())
         self.document_detail_layout.addWidget(self.document_views, 1)
         self.document_split.addWidget(self.document_detail)
         self.document_split.setSizes([230, 850])
@@ -2400,6 +2405,8 @@ class Studio(QMainWindow):
             self.refresh_document_diagram()
         finally:
             self._loading_document = False
+        views=getattr(self,'kind_views',None)
+        if views is not None:views.set_document(None)
         if self.document_ids:
             self.document_list.setCurrentRow(0)
         self.document_title.setEnabled(bool(self.document_ids))
@@ -2423,6 +2430,8 @@ class Studio(QMainWindow):
                 self._loading_document = False
         linked=getattr(self,'linked_docs',None)
         if linked is not None:linked.refresh(self.active_document_id)
+        views=getattr(self,'kind_views',None)
+        if views is not None:views.set_document(record[0] if record else None)
 
     def create_manager_document(self):
         if not self.current_project:
