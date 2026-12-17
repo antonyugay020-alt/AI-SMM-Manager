@@ -6,7 +6,7 @@
   "stage": {
     "current": 3,
     "total": 11,
-    "name": "Assistant: Claude coordinator with per-project consent, task card, project rules, web research"
+    "name": "Assistant done: Claude coordinator, task card, project rules, web research, Claude author with Claude reviewers"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -20,7 +20,8 @@
     "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests",
     "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; a live call with the owner key is planned for stage 7",
     "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
-    "Stage 3b (next PR): Claude Sonnet as text author with Claude Haiku review, at most 2 repair rounds (Q11); generation still uses the local author and reviewer panel",
-    "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat"
+    "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat",
+    "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
+    "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)"
   ]
 }

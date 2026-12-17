@@ -353,9 +353,9 @@ class TaskWorker(QThread):
     done=Signal(dict)
     failed=Signal(str)
     progress=Signal(dict)
-    def __init__(self, message, context):
+    def __init__(self, message, context, models=None):
         super().__init__()
-        self.message,self.context=message,context
+        self.message,self.context,self.models=message,context,models or {}
     def run(self):
         try:
             from compound_tasks import is_compound_request, execute_compound
@@ -365,8 +365,10 @@ class TaskWorker(QThread):
             from contextlib import nullcontext
             scope=capture_task(self.context['project_workspace'],original) if self.context.get('project_workspace') else nullcontext()
             from execution_time_budget import worker_model_budget
-            with worker_model_budget('content'), scope:
-                result=run_text_task(original,self.context,model=MODEL,
+            from assistant_cloud import text_author_scope
+            with worker_model_budget('content'), scope, text_author_scope(self.models,default_model=MODEL,
+                    progress=self.progress.emit) as author:
+                result=run_text_task(original,self.context,model=author,
                                      progress=self.progress.emit)
             if (self.context.get('semantic_execution_kind')=='bundle') if self.context.get('semantic_authorized') else is_compound_request(original):
                 outcome=(result.get('content_delivery') or {}).get('independent_editor',{})
@@ -4739,7 +4741,7 @@ class Studio(QMainWindow):
                     revision_id=self.task_revision_id,completion_verified=False)
                 self._record_dialogue_projection(workspace,plan.turn_id,status='execution_started',request=request,
                     execution_kind=self.task_semantic_kind,revision_id=self.task_revision_id)
-                worker=TaskWorker(plan.utterance,context);self.task_worker=worker
+                worker=TaskWorker(plan.utterance,context,getattr(self,'_turn_models',None));self.task_worker=worker
                 issued=self.task_attempt
                 worker.done.connect(lambda result,attempt=issued:self.task_ready_for_attempt(result,attempt))
                 worker.failed.connect(lambda error,attempt=issued:self.task_failed_for_attempt(error,attempt))
