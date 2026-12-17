@@ -26,6 +26,8 @@ def install_schema(db):
             title TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             FOREIGN KEY(project_id) REFERENCES projects(id))''')
+        from document_links import install as install_document_links
+        install_document_links(db)
         db.execute('CREATE TABLE IF NOT EXISTS project_locations (project_id TEXT PRIMARY KEY, folder TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS ai_dialogue_questions(project_id TEXT PRIMARY KEY,request TEXT NOT NULL,question TEXT NOT NULL,plan_json TEXT)')
         db.execute('CREATE TABLE IF NOT EXISTS ai_semantic_tasks(project_id TEXT,request TEXT,context_json TEXT,PRIMARY KEY(project_id,request))')

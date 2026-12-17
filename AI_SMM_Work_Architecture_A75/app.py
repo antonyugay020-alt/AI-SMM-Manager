@@ -1628,6 +1628,8 @@ class Studio(QMainWindow):
         self.document_title = QLineEdit()
         self.document_title.setPlaceholderText('Название документа')
         self.document_detail_layout.addWidget(self.document_title)
+        from document_links_ui import LinkedDocuments
+        self.linked_docs = LinkedDocuments(self, doc_buttons, self.document_detail_layout)
         self.document_editor = QTextEdit()
         self.document_editor.setPlaceholderText('План, стратегия, этапы, KPI, схема Mermaid или другой рабочий материал…')
         self.document_views = QTabWidget()
@@ -2380,11 +2382,13 @@ class Studio(QMainWindow):
         self.document_list.blockSignals(True)
         self.document_list.clear()
         self.document_ids = []
+        linked=getattr(self,'linked_docs',None)
+        stale=linked.stale_child_ids(self.current_project) if linked and self.current_project else set()
         if self.current_project:
             kind = None if self.active_section == 'overview' else self.active_section
             for doc_id, title, doc_kind, _ in self.core.data.documents(self.current_project,kind=kind):
                 self.document_ids.append(doc_id)
-                item = QListWidgetItem(title)
+                item = QListWidgetItem(('⚠ ' if doc_id in stale else '')+title)
                 item.setData(Qt.UserRole, doc_id)
                 self.document_list.addItem(item)
         self.document_list.blockSignals(False)
@@ -2417,6 +2421,8 @@ class Studio(QMainWindow):
                 self.refresh_document_diagram()
             finally:
                 self._loading_document = False
+        linked=getattr(self,'linked_docs',None)
+        if linked is not None:linked.refresh(self.active_document_id)
 
     def create_manager_document(self):
         if not self.current_project:

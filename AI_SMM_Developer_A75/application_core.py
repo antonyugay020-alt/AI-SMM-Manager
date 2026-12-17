@@ -188,6 +188,7 @@ def create_project_document(db, workspace, exporter, *, project_id, document_id,
         root=_validate_document_reservation(db,workspace,project_id,document_id,kind,title)
         db.execute('INSERT INTO manager_documents VALUES(?,?,?,?,?,?,?)',
             (document_id,project_id,kind,title,content,created_at,created_at))
+        _link_new_document(db,project_id,document_id,kind)
         revision=register(db,root,project_id=project_id,document_id=document_id,
             kind=kind,title=title,content=content,updated_at=created_at)
 
@@ -217,7 +218,16 @@ def stage_generated_document_in_transaction(db, workspace, *, project_id, docume
     _validate_document_reservation(db,workspace,project_id,document_id,kind,title)
     db.execute('INSERT INTO manager_documents VALUES (?,?,?,?,?,?,?)',
                (document_id, project_id, kind, title, content, created_at, created_at))
+    _link_new_document(db, project_id, document_id, kind)
     return document_id
+
+
+def _link_new_document(db, project_id, document_id, kind):
+    """Link a new document to the one it is built on (Q21), in the same
+    transaction. Databases created without the link tables are left as is."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_links'").fetchone():
+        from document_links import auto_link_new_document
+        auto_link_new_document(db, project_id, document_id, kind)
 
 
 class ApplicationRuntime:
