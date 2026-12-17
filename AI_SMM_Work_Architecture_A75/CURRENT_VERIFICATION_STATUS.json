@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 5,
+    "current": 6,
     "total": 11,
-    "name": "Linked documents done: version history for every text change, automatic strategy → plan → content plan → tasks links, stale marks, «было → стало» proposals with per-change selection, restore of earlier versions"
+    "name": "Document views done: strategy mind map, KPI table and charts; plan stage table and Gantt; content plan calendar, Instagram-style post grid and post table; task board and deadline calendar; storyboard cards with operator table; edits in tables and on the board are written back to the Markdown text; export of a view to Excel, PDF or PNG"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -26,6 +26,7 @@
     "Voice: real Piper→Whisper round trip verified on Linux CPU (whisper small); microphone, speakers, F9 and CUDA recognition are verified only by the owner checklist on Windows",
     "Voice: on first use Whisper downloads its model (small ≈ 0.5 GB, medium ≈ 1.5 GB) and the Piper voice is downloaded from the voice settings (≈ 60 MB)",
     "Launcher: release_guard verify-tree blocks a plain git checkout because PACKAGE_MANIFEST.json is written only when a build is packaged; run the program from a packaged build",
-    "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)"
+    "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)",
+    "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view"
   ]
 }

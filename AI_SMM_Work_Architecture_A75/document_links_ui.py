@@ -116,7 +116,7 @@ class LinkedDocuments:
         keep.clicked.connect(self.keep_as_is)
         bar_layout.addWidget(keep)
         self.bar.hide()
-        detail_layout.insertWidget(1, self.bar)
+        detail_layout.insertWidget(2, self.bar)
         links = QPushButton('🔗 Связи')
         links.setToolTip('На чём построен документ и что построено на нём')
         links.clicked.connect(self.show_links)
