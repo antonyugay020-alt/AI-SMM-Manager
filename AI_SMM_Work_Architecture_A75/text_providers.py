@@ -14,7 +14,14 @@ import urllib.request
 from provider_errors import ProviderHTTPError
 
 _KEYS = {'groq': 'GROQ_API_KEY', 'openrouter': 'OPENROUTER_API_KEY',
-         'gemini': 'GEMINI_API_KEY', 'openai': 'OPENAI_API_KEY'}
+         'gemini': 'GEMINI_API_KEY', 'openai': 'OPENAI_API_KEY',
+         'anthropic': 'ANTHROPIC_API_KEY'}
+# Решения Q10/Q11: автор текстов — Claude Sonnet 5.5, проверяющий — Claude Haiku 5.5.
+ANTHROPIC_AUTHOR_MODEL = 'anthropic/claude-sonnet-5-5'
+ANTHROPIC_REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
+# Models whose refusals can be re-run server-side on a fallback model.
+_ANTHROPIC_SERVER_FALLBACK = frozenset({'claude-sonnet-5-5', 'claude-opus-5-5'})
+_ANTHROPIC_MAX_TOKENS = 16000
 _GROQ_FREE_MODELS = frozenset({'openai/gpt-oss-20b','openai/gpt-oss-120b',
                                'qwen/qwen3.8-27b'})
 _GEMINI_FREE_MODELS = frozenset({'gemini-3.1-flash-lite'})
@@ -31,6 +38,8 @@ def parse_cloud_model(model: str):
         raise ValueError('Для бесплатного OpenRouter задавайте только точную модель с суффиксом :free')
     if provider == 'groq' and model_id not in _GROQ_FREE_MODELS:
         raise ValueError('Для бесплатного Groq задавайте модель из текущего Free Plan allowlist')
+    if provider == 'anthropic' and not model_id.startswith('claude-'):
+        raise ValueError('Для Anthropic задавайте модель Claude, например anthropic/claude-sonnet-5-5')
     if provider == 'gemini' and model_id not in _GEMINI_FREE_MODELS:
         raise ValueError('Для бесплатного Gemini разрешена только gemini-3.1-flash-lite')
     return provider, model_id
@@ -58,7 +67,7 @@ def configured_cloud_models(env=None):
             continue
         parsed = parse_cloud_model(name)
         if parsed is None:
-            raise ValueError('Облачная модель должна иметь вид openai/model, groq/model, openrouter/vendor/model:free или gemini/model')
+            raise ValueError('Облачная модель должна иметь вид anthropic/model, openai/model, groq/model, openrouter/vendor/model:free или gemini/model')
         provider, _ = parsed
         ack_name={'groq':'AI_SMM_GROQ_FREE_TIER_ACK','gemini':'AI_SMM_GEMINI_FREE_TIER_ACK'}.get(provider)
         if ack_name and str(env.get(ack_name, '')).strip() != '1':
@@ -67,7 +76,12 @@ def configured_cloud_models(env=None):
                 str(env.get('AI_SMM_ENABLE_OPENAI_API', '')).strip() != '1' or
                 str(env.get('AI_SMM_ENABLE_OPENAI_ACCEPTANCE', '')).strip() != '1'):
             continue
-        if provider == 'openai' and env is os.environ:
+        if provider == 'anthropic' and str(env.get('AI_SMM_ENABLE_ANTHROPIC_API', '')).strip() != '1':
+            continue
+        if provider == 'anthropic' and env is os.environ:
+            from cloud_credentials import get_api_key
+            available_key = get_api_key('anthropic')
+        elif provider == 'openai' and env is os.environ:
             # Runtime access and model selection must use the same explicit,
             # process-local credential source; do not export the key to child processes.
             from cloud_credentials import get_openai_key
@@ -82,8 +96,120 @@ def configured_cloud_models(env=None):
     return result
 
 
+class ProviderRefusal(RuntimeError):
+    """The model declined the request (stop_reason == 'refusal')."""
+    def __init__(self, provider, category=''):
+        self.provider = provider
+        self.category = str(category or '')
+        detail = f' ({self.category})' if self.category else ''
+        super().__init__(f'{provider}: модель отказалась выполнять запрос{detail}')
+
+
+def _make_anthropic_client(api_key, timeout):
+    import anthropic
+    return anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
+
+
+def _anthropic_messages(messages, response_format=None):
+    """Convert OpenAI-style chat messages to Anthropic system + alternating turns."""
+    system_parts, turns = [], []
+    for item in messages or []:
+        if not isinstance(item, dict):
+            continue
+        role = item.get('role')
+        content = str(item.get('content') or '').strip()
+        if not content:
+            continue
+        if role == 'system':
+            system_parts.append(content)
+            continue
+        role = 'assistant' if role == 'assistant' else 'user'
+        if turns and turns[-1]['role'] == role:
+            turns[-1]['content'] += '\n\n' + content
+        else:
+            turns.append({'role': role, 'content': content})
+    if turns and turns[0]['role'] != 'user':
+        turns.insert(0, {'role': 'user', 'content': 'Продолжи.'})
+    if not turns:
+        raise ValueError('Пустой запрос к модели')
+    if response_format == 'json_object':
+        system_parts.append('Ответь только одним JSON-объектом, без пояснений и без markdown.')
+    return '\n\n'.join(system_parts), turns
+
+
+def _anthropic_request(model_id, messages, timeout, api_key, response_format=None):
+    system, turns = _anthropic_messages(messages, response_format)
+    client = _make_anthropic_client(api_key, timeout)
+    params = {'model': model_id, 'max_tokens': _ANTHROPIC_MAX_TOKENS, 'messages': turns}
+    if system:
+        params['system'] = system
+    # No temperature: current Claude models reject non-default sampling values.
+    if model_id in _ANTHROPIC_SERVER_FALLBACK:
+        response = client.beta.messages.create(
+            betas=['server-side-fallback-2026-07-01'], fallbacks='default', **params)
+    else:
+        response = client.messages.create(**params)
+    from diagnostic_report import record_model_event
+    record_model_event('cloud_transport_metadata', provider='anthropic',
+                       stop_reason=str(getattr(response, 'stop_reason', '') or ''))
+    if getattr(response, 'stop_reason', None) == 'refusal':
+        details = getattr(response, 'stop_details', None)
+        raise ProviderRefusal('anthropic', getattr(details, 'category', '') if details else '')
+    text = '\n'.join(str(getattr(block, 'text', '') or '')
+                     for block in (getattr(response, 'content', None) or [])
+                     if getattr(block, 'type', '') == 'text').strip()
+    if not text:
+        raise ValueError('anthropic вернул ответ без текста')
+    raw_usage = getattr(response, 'usage', None)
+    usage = {}
+    for field in ('input_tokens', 'output_tokens', 'cache_read_input_tokens',
+                  'cache_creation_input_tokens'):
+        value = getattr(raw_usage, field, None) if raw_usage is not None else None
+        if isinstance(value, int):
+            usage[field] = value
+    served = str(getattr(response, 'model', '') or model_id)
+    if served != model_id:
+        usage['served_model'] = served
+    return text, usage
+
+
+def _anthropic_failure(exc):
+    """Map SDK errors to the shared provider errors without leaking bodies or keys."""
+    import anthropic
+    if isinstance(exc, anthropic.APIStatusError):
+        safe_code = ''
+        body = getattr(exc, 'body', None)
+        error = body.get('error', {}) if isinstance(body, dict) else {}
+        code = error.get('type') if isinstance(error, dict) else None
+        if isinstance(code, str) and len(code) <= 80 and code.replace('_', '').isalnum():
+            safe_code = code
+        from diagnostic_report import record_model_event
+        record_model_event('cloud_provider_error', provider='anthropic', status=exc.status_code)
+        failure = ProviderHTTPError('anthropic API', exc.status_code)
+        failure.provider_error_code = safe_code
+        suffix = f' ({safe_code})' if safe_code else ''
+        failure.args = (f'anthropic: API HTTP {exc.status_code}{suffix}; запрос не завершён',)
+        return failure
+    if isinstance(exc, anthropic.APITimeoutError):
+        return TimeoutError('anthropic: превышено время ожидания ответа')
+    if isinstance(exc, anthropic.APIConnectionError):
+        # Same class as the urllib transports, so existing retry/fallback loops handle it.
+        return urllib.error.URLError('anthropic: нет соединения с API')
+    return None
+
+
 def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
                   response_format=None):
+    if provider == 'anthropic':
+        try:
+            return _anthropic_request(model_id, messages, timeout, api_key, response_format)
+        except ImportError:
+            raise RuntimeError('Не установлен пакет anthropic; выполните установку зависимостей') from None
+        except Exception as exc:
+            failure = _anthropic_failure(exc)
+            if failure is None:
+                raise
+            raise failure from None
     if provider == 'gemini':
         system = '\n'.join(str(m.get('content') or '') for m in messages
                            if isinstance(m, dict) and m.get('role') == 'system')
@@ -168,6 +294,9 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
     if provider == 'openai':
         from cloud_credentials import get_openai_key
         api_key = get_openai_key(environ=environ)
+    elif provider == 'anthropic':
+        from cloud_credentials import get_api_key
+        api_key = get_api_key('anthropic', environ=environ)
     else:
         api_key = str(env.get(key_name, '') or '').strip()
     if not api_key:
@@ -198,5 +327,10 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
         failure.provider_error_code=safe_code
         failure.args=(f'{provider}: API HTTP {exc.code}{suffix}; запрос не завершён',)
         raise failure from None
+    try:
+        from usage_ledger import record_text_usage
+        record_text_usage(provider, model_id, usage)
+    except Exception:
+        pass
     return {'message': {'content': text}, 'done_reason': 'stop',
             'provider': provider, 'model': model_id, 'usage': usage}

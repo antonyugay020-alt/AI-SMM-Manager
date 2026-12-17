@@ -3243,6 +3243,10 @@ class Studio(QMainWindow):
             finally:
                 self.ai_status.setText('Готов')
 
+    def show_api_keys(self):
+        from api_keys_panel import ApiKeysDialog
+        ApiKeysDialog(self).exec()
+
     def check_gpu(self):
         """Show a current snapshot, including free VRAM, not just nominal GPU size."""
         profile = detect_hardware()
@@ -3258,6 +3262,11 @@ class Studio(QMainWindow):
                      f"свободно {profile['ram_free_mb'] or 'неизвестно'} МБ")
         lines.append(f"• Логических CPU: {profile['cpu_cores'] or 'неизвестно'}")
         lines.extend('• ' + x for x in profile['guidance'])
+        try:
+            from hardware_profile import describe_profile, select_profile
+            lines.extend('• ' + x for x in describe_profile(select_profile(profile)))
+        except ValueError as exc:
+            lines.append('• ' + str(exc))
         self.append_chat('Проверка оборудования', '\n'.join(lines))
 
     def _mask_identity(self):
@@ -3518,6 +3527,9 @@ class Studio(QMainWindow):
         clear_key=QPushButton('Очистить сеансовый ключ OpenAI сейчас')
         clear_key.clicked.connect(lambda:(clear_openai_key(),key.clear()))
         layout.addWidget(clear_key)
+        keys_button=QPushButton('Ключи API (Claude, Kie, OpenAI) и расходы…')
+        keys_button.clicked.connect(self.show_api_keys)
+        layout.addWidget(keys_button)
         dialog.exec()
 
     def check_cuda(self):
@@ -5418,6 +5430,13 @@ if __name__ == '__main__':
     try:
         (ROOT / 'logs' / 'hardware_profile.json').write_text(
             json.dumps(detect_hardware(), ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        pass
+    try:
+        from cloud_credentials import enable_keyring_store
+        from usage_ledger import configure_usage_ledger
+        enable_keyring_store()
+        configure_usage_ledger(ROOT / 'usage')
     except OSError:
         pass
     app = QApplication(sys.argv)
