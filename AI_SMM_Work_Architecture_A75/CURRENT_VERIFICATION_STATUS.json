@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 6,
+    "current": 7,
     "total": 11,
-    "name": "Document views done: strategy mind map, KPI table and charts; plan stage table and Gantt; content plan calendar, Instagram-style post grid and post table; task board and deadline calendar; storyboard cards with operator table; edits in tables and on the board are written back to the Markdown text; export of a view to Excel, PDF or PNG"
+    "name": "Photo tools done: colour matched to a reference (LAB), .cube LUT, brightness/contrast/saturation/warmth sliders, object removal with a brush (LaMa ONNX locally, OpenCV fallback), generative edit on Kie.ai after a price confirmation; every step can be undone and «Сохранить версию» commits one new project result; chat photo commands open the matching tab"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -18,7 +18,7 @@
   "unresolved": [
     "Owner checklist on Windows/RTX 2080 SUPER not yet run for any 1.0 build",
     "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests",
-    "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; a live call with the owner key is planned for stage 7",
+    "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; no live call yet: the owner key is needed; the photo edit sends prompt, image_urls and output_format=png to google/nano-banana-edit",
     "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
     "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat",
     "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
@@ -27,6 +27,7 @@
     "Voice: on first use Whisper downloads its model (small ≈ 0.5 GB, medium ≈ 1.5 GB) and the Piper voice is downloaded from the voice settings (≈ 60 MB)",
     "Launcher: release_guard verify-tree blocks a plain git checkout because PACKAGE_MANIFEST.json is written only when a build is packaged; run the program from a packaged build",
     "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)",
-    "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view"
+    "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view",
+    "Photo tools: LaMa verified locally on CPU (Linux, full-size photo about 9 s); CUDA speed on RTX 2080 SUPER is checked only by the owner checklist; the model (≈200 MB, SHA-256 pinned) is downloaded on the owner request"
   ]
 }

@@ -1773,6 +1773,10 @@ class Studio(QMainWindow):
         self.reference_pick = QPushButton('Добавить эталон')
         self.reference_pick.clicked.connect(self.pick_reference)
         sl.addWidget(self.reference_pick)
+        self.photo_tools_button = QPushButton('🖼 Фото-инструменты')
+        self.photo_tools_button.setToolTip('Цвет по эталону, LUT, удаление объектов, ИИ-правка в Kie')
+        self.photo_tools_button.clicked.connect(lambda: self.open_photo_tools())
+        sl.addWidget(self.photo_tools_button)
         self.components_button = QPushButton('Проверить AI-компоненты')
         self.components_button.clicked.connect(self.check_components)
         sl.addWidget(self.components_button)
@@ -1799,7 +1803,7 @@ class Studio(QMainWindow):
                 return
         self.active_section = key
         if hasattr(self,'revise_ai_button'):self.revise_ai_button.setVisible(key in ('strategy','calendar'))
-        for name in ('reference_pick','components_button','engines_button','cancel_ai_button','gpu_button','materials_header','assets','import_button','materials_note'):
+        for name in ('reference_pick','photo_tools_button','components_button','engines_button','cancel_ai_button','gpu_button','materials_header','assets','import_button','materials_note'):
             if hasattr(self, name):
                 getattr(self, name).setVisible(key == 'content')
         if self.current_project:
@@ -4353,12 +4357,27 @@ class Studio(QMainWindow):
                  r'перемести|переместить|убрать|приблизь|отдали|отрази')
         return bool(re.search(r'(?<![\w])(?:'+verbs+r')(?![\w])',text))
 
+    def open_photo_tools(self, tab='color', prompt='', use_reference=None):
+        if not self.checked_source():
+            self.append_chat('Система', 'Выберите исходную фотографию (не эталон) в разделе «Обработка контента».')
+            return None
+        from photo_panel import open_tools
+        return open_tools(self, models_dir=ROOT/'models', tab=tab, prompt=prompt, use_reference=use_reference)
+
+    def route_photo_tools(self, instruction, use_reference=None):
+        """Stage 7: colour, removal and (with a Kie key) generative photo
+        commands open the photo tools; the owner confirms there."""
+        from photo_panel import route_instruction
+        return route_instruction(self, instruction, models_dir=ROOT/'models', use_reference=use_reference)
+
     def dispatch_image_edit(self, instruction):
         if not self.checked_source():
             self.append_chat('Система', 'Выберите допустимый исходник, отличный от эталона.')
             return
         if not self.source.path or Path(self.source.path).suffix.lower() not in IMAGE_EXTENSIONS:
             self.append_chat('AI-менеджер','Выберите исходную фотографию для редактирования.')
+            return
+        if self.route_photo_tools(instruction):
             return
         if getattr(self, 'engine_mode', 0) == 1:
             self.cloud_generate(instruction)
@@ -4727,7 +4746,13 @@ class Studio(QMainWindow):
                     raise ValueError('Эталон изменился во время анализа')
                 if a['use_reference'] and not self.reference.path:raise ValueError('AI выбрал эталон, но файл не задан')
                 if op=='image_edit':
-                    self.dispatch_semantic_image(plan.utterance,a['use_reference'])
+                    if self.dispatch_semantic_image(plan.utterance,a['use_reference'])=='photo_tools':
+                        # The owner finishes the edit in the photo tools window;
+                        # its result is committed by the same verified path.
+                        self._record_dialogue_projection(workspace,plan.turn_id,status='tool_handed_to_owner',
+                                                         completion_verified=False)
+                        self._finish_dialogue_intake(plan.project_id,plan.turn_id)
+                        return
                 else:self._apply_task_result({'action':'video_trim','instruction':plan.utterance,'start':a['start'],'end':a['end']})
                 media=self.cloud_worker or self.modern_worker if op=='image_edit' else self.video_worker
                 if media is not None:
@@ -4837,6 +4862,7 @@ class Studio(QMainWindow):
 
     def dispatch_semantic_image(self,instruction,use_reference):
         if not self.checked_source():raise ValueError('Выберите допустимый исходник')
+        if self.route_photo_tools(instruction,use_reference):return 'photo_tools'
         if getattr(self,'engine_mode',0)==1:self.cloud_generate(instruction,use_reference=use_reference)
         elif getattr(self,'engine_mode',0)==2:self.hf_generate(instruction,use_reference=use_reference)
         else:self.modern_local_generate(instruction,use_reference=use_reference)
@@ -5363,6 +5389,8 @@ class Studio(QMainWindow):
         elif action=='image_edit':
             if not self.source.path or Path(self.source.path).suffix.lower() not in IMAGE_EXTENSIONS:
                 self.append_chat('AI-менеджер','Выберите фотографию для редактирования. Твой запрос сохранён в истории проекта.')
+            elif self.route_photo_tools(instruction):
+                pass
             elif getattr(self,'engine_mode',0)==1:
                 self.cloud_generate(instruction)
             elif getattr(self,'engine_mode',0)==2:

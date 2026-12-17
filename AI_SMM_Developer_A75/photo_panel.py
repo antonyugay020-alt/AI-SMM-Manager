@@ -1,0 +1,690 @@
+"""«Фото-инструменты» window of stage 7 (decision Q18).
+
+One working copy of the selected photo goes through any number of steps:
+colour by a reference, LUT, manual sliders, object removal with a brush
+(LaMa locally), a generative edit on Kie.ai with a confirmed price.  «Сохранить
+версию» writes one new result of the project; the source is never changed.
+
+The chat sends photo commands here too (``route_instruction``): colour and
+removal commands open the matching tab, a generative command opens the Kie tab
+with the prompt filled in, so nothing is paid for without the owner's click.
+"""
+from __future__ import annotations
+
+import io
+import re
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from PIL import Image
+from PySide6.QtCore import QPoint, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSlider,
+                               QTabWidget, QVBoxLayout, QWidget)
+
+import photo_tools as pt
+
+PREVIEW_SIDE = 900
+UNDO_LIMIT = 6
+
+COLOR_WORDS = re.compile(r'цвет|тон(?!н)|оттен|гамм|эталон|образц|lut|лут|тепл|тёпл|холодн|ярче|светлее|темнее|'
+                         r'контраст|насыщ|приглуш|сочн|баланс белого|цветокор|грейд|как на (?:фото|референс)', re.I)
+REMOVE_WORDS = re.compile(r'\b(?:убери|убрать|удали|удалить|сотри|стереть|сотрите|скрой|скрыть)\b', re.I)
+GENERATIVE_WORDS = re.compile(r'\b(?:добавь|добавить|дорисуй|нарисуй|замени|заменить|поменяй|поставь|помести|'
+                              r'перенеси|стилизуй|сгенерируй|создай|переодень|преврати)\b', re.I)
+
+
+def classify(text: str) -> str:
+    """'color', 'remove' or 'generative' for a photo command."""
+    s = str(text or '')
+    if GENERATIVE_WORDS.search(s):
+        return 'generative'
+    if REMOVE_WORDS.search(s) and not re.search(r'\bфон\w*', s, re.I):
+        return 'remove'
+    if COLOR_WORDS.search(s):
+        return 'color'
+    return 'generative'
+
+
+def adjustments_from_text(text: str) -> pt.Adjustments:
+    s = str(text or '').casefold()
+    a = pt.Adjustments()
+    if re.search(r'ярче|светлее|осветл', s):
+        a.brightness = 15
+    if re.search(r'темнее|затемн', s):
+        a.brightness = -15
+    if re.search(r'контраст', s):
+        a.contrast = -15 if 'мягч' in s or 'меньше контраст' in s else 15
+    if re.search(r'менее насыщ|приглуш', s):
+        a.saturation = -20
+    elif re.search(r'насыщ|сочн', s):
+        a.saturation = 20
+    if re.search(r'тепл|тёпл', s):
+        a.warmth = 25
+    if re.search(r'холодн', s):
+        a.warmth = -25
+    return a
+
+
+def pil_pixmap(image: Image.Image) -> QPixmap:
+    buf = io.BytesIO()
+    image.save(buf, 'PNG')
+    pix = QPixmap()
+    pix.loadFromData(buf.getvalue(), 'PNG')
+    return pix
+
+
+class _Job(QThread):
+    done = Signal(object)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self, fn):
+        super().__init__()
+        self._fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self._fn(self))
+        except Exception as exc:  # shown to the owner, never swallowed
+            self.failed.emit(str(exc) or type(exc).__name__)
+
+
+class BrushCanvas(QWidget):
+    """The working photo with a red brush layer that marks what to remove."""
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(420, 320)
+        self.photo = None
+        self.mask = None
+        self.brush = 34
+        self._last = None
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def set_photo(self, image: Image.Image):
+        self.photo = QImage.fromData(_png(image), 'PNG')
+        self.mask = QImage(self.photo.size(), QImage.Format.Format_ARGB32)
+        self.mask.fill(Qt.GlobalColor.transparent)
+        self.update()
+
+    def clear(self):
+        if self.mask is not None:
+            self.mask.fill(Qt.GlobalColor.transparent)
+            self.update()
+            self.changed.emit()
+
+    def has_mask(self) -> bool:
+        return self.mask is not None and self.mask_image().getbbox() is not None
+
+    def mask_image(self) -> Image.Image:
+        if self.mask is None:
+            return Image.new('L', (1, 1))
+        from PySide6.QtCore import QBuffer, QIODevice
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        self.mask.save(buffer, 'PNG')
+        with Image.open(io.BytesIO(bytes(buffer.data()))) as im:
+            return im.getchannel('A').point(lambda v: 255 if v else 0)
+
+    def _geometry(self):
+        if self.photo is None:
+            return None
+        scale = min(self.width() / self.photo.width(), self.height() / self.photo.height())
+        w, h = self.photo.width() * scale, self.photo.height() * scale
+        return scale, (self.width() - w) / 2, (self.height() - h) / 2
+
+    def _to_photo(self, pos):
+        g = self._geometry()
+        if g is None:
+            return None
+        scale, ox, oy = g
+        return QPoint(int((pos.x() - ox) / scale), int((pos.y() - oy) / scale))
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor('#0f1417'))
+        g = self._geometry()
+        if g is None:
+            painter.setPen(QColor('#9aa5a8'))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, 'Нет фото')
+            return
+        scale, ox, oy = g
+        target = self.rect().adjusted(int(ox), int(oy), -int(ox), -int(oy))
+        painter.drawImage(target, self.photo)
+        painter.setOpacity(0.55)
+        painter.drawImage(target, self.mask)
+
+    def _paint(self, pos):
+        point = self._to_photo(pos)
+        if point is None:
+            return
+        painter = QPainter(self.mask)
+        g = self._geometry()
+        width = max(4, int(self.brush / g[0]))
+        painter.setPen(QPen(QColor(235, 40, 40, 255), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(self._last or point, point)
+        painter.end()
+        self._last = point
+        self.update()
+
+    def mousePressEvent(self, event):
+        self._last = None
+        self._paint(event.position().toPoint())
+
+    def mouseMoveEvent(self, event):
+        if event.buttons():
+            self._paint(event.position().toPoint())
+
+    def mouseReleaseEvent(self, _event):
+        self._last = None
+        self.changed.emit()
+
+
+def _png(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, 'PNG')
+    return buf.getvalue()
+
+
+def _slider(low, high, value):
+    s = QSlider(Qt.Orientation.Horizontal)
+    s.setRange(low, high)
+    s.setValue(value)
+    return s
+
+
+class PhotoToolsDialog(QDialog):
+    saved = Signal(str)
+
+    def __init__(self, studio, *, models_dir, tab='color', prompt='', use_reference=None):
+        super().__init__(studio)
+        self.studio = studio
+        self.setWindowTitle('Фото-инструменты')
+        self.resize(1240, 780)
+        self.project_id = studio.current_project
+        self.source_path = str(studio.source.path)
+        ref = getattr(getattr(studio, 'reference', None), 'path', None)
+        self.reference_path = str(ref) if ref and Path(ref).resolve() != Path(self.source_path).resolve() else None
+        self.inpainter = pt.Inpainter(models_dir)
+        self.models_dir = Path(models_dir)
+        self.original = pt.open_photo(self.source_path)
+        self.working = self.original.copy()
+        self.undo: list[Image.Image] = []
+        self.lut = None
+        self.job = None
+        self._reference_image = None
+        self._build(prompt)
+        self._refresh_working()
+        if use_reference is False:
+            self.use_reference.setChecked(False)
+        index = {'color': 0, 'remove': 1, 'generative': 2}.get(tab, 0)
+        self.tabs.setCurrentIndex(index)
+        if tab == 'color' and prompt:
+            a = adjustments_from_text(prompt)
+            for slider, value in ((self.bright, a.brightness), (self.contrast, a.contrast),
+                                  (self.saturation, a.saturation), (self.warmth, a.warmth)):
+                slider.setValue(value)
+            if self.reference_path and (use_reference or re.search(r'эталон|образц|референс', prompt, re.I)):
+                self.use_reference.setChecked(True)
+
+    # ------------------------------------------------------------------ UI
+    def _build(self, prompt):
+        root = QHBoxLayout(self)
+        left = QVBoxLayout()
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumSize(560, 520)
+        self.preview.setStyleSheet('background:#0f1417; border-radius:6px;')
+        left.addWidget(self.preview, 1)
+        row = QHBoxLayout()
+        self.compare = QPushButton('Удерживайте — оригинал')
+        self.compare.pressed.connect(lambda: self._show(self.original_thumb))
+        self.compare.released.connect(self._update_preview)
+        self.undo_button = QPushButton('↶ Отменить шаг')
+        self.undo_button.clicked.connect(self.undo_step)
+        self.status = QLabel('')
+        self.status.setWordWrap(True)
+        row.addWidget(self.compare)
+        row.addWidget(self.undo_button)
+        row.addWidget(self.status, 1)
+        left.addLayout(row)
+        root.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._color_tab(), 'Цвет и стиль')
+        self.tabs.addTab(self._remove_tab(), 'Удалить объект')
+        self.tabs.addTab(self._kie_tab(prompt), 'ИИ-правка (Kie)')
+        self.tabs.currentChanged.connect(lambda _i: self._update_preview())
+        right.addWidget(self.tabs, 1)
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
+        right.addWidget(self.progress)
+        buttons = QHBoxLayout()
+        self.save_button = QPushButton('Сохранить версию')
+        self.save_button.setObjectName('accentButton')
+        self.save_button.clicked.connect(self.save_version)
+        close = QPushButton('Закрыть')
+        close.clicked.connect(self.reject)
+        buttons.addWidget(self.save_button)
+        buttons.addWidget(close)
+        right.addLayout(buttons)
+        root.addLayout(right, 2)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self._update_preview)
+
+    def _color_tab(self):
+        page = QWidget()
+        form = QFormLayout(page)
+        name = Path(self.reference_path).name if self.reference_path else 'не выбран'
+        self.reference_label = QLabel(name)
+        pick = QPushButton('Выбрать эталон…')
+        pick.clicked.connect(self.pick_reference)
+        ref_row = QHBoxLayout()
+        ref_row.addWidget(self.reference_label, 1)
+        ref_row.addWidget(pick)
+        form.addRow('Эталон:', ref_row)
+        self.use_reference = QCheckBox('Подогнать цвет под эталон')
+        self.use_reference.setEnabled(bool(self.reference_path))
+        form.addRow(self.use_reference)
+        self.strength = _slider(0, 100, 70)
+        form.addRow('Сила подгонки:', self.strength)
+        self.keep_brightness = QCheckBox('Сохранить яркость оригинала')
+        form.addRow(self.keep_brightness)
+        lut_row = QHBoxLayout()
+        self.lut_label = QLabel('LUT не загружен')
+        load = QPushButton('Загрузить .cube…')
+        load.clicked.connect(self.pick_lut)
+        lut_row.addWidget(self.lut_label, 1)
+        lut_row.addWidget(load)
+        form.addRow('Цветовой стиль:', lut_row)
+        self.lut_strength = _slider(0, 100, 100)
+        form.addRow('Сила LUT:', self.lut_strength)
+        self.bright = _slider(-100, 100, 0)
+        self.contrast = _slider(-100, 100, 0)
+        self.saturation = _slider(-100, 100, 0)
+        self.warmth = _slider(-100, 100, 0)
+        form.addRow('Яркость:', self.bright)
+        form.addRow('Контраст:', self.contrast)
+        form.addRow('Насыщенность:', self.saturation)
+        form.addRow('Тепло / холод:', self.warmth)
+        reset = QPushButton('Сбросить настройки цвета')
+        reset.clicked.connect(self.reset_color)
+        form.addRow(reset)
+        hint = QLabel('Изменения цвета видны сразу. Они применяются к рабочей копии при сохранении '
+                      'и перед удалением объекта или ИИ-правкой.')
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        for widget in (self.strength, self.lut_strength, self.bright, self.contrast, self.saturation, self.warmth):
+            widget.valueChanged.connect(lambda _v: self._timer.start())
+        for box in (self.use_reference, self.keep_brightness):
+            box.toggled.connect(lambda _v: self._timer.start())
+        return page
+
+    def _remove_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        tip = QLabel('Закрасьте кистью то, что нужно убрать, с небольшим запасом по краям. '
+                     'Остальная часть фото не изменится.')
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        self.canvas = BrushCanvas()
+        layout.addWidget(self.canvas, 1)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('Кисть:'))
+        self.brush = _slider(6, 120, 34)
+        self.brush.valueChanged.connect(lambda v: setattr(self.canvas, 'brush', v))
+        row.addWidget(self.brush, 1)
+        clear = QPushButton('Очистить')
+        clear.clicked.connect(self.canvas.clear)
+        row.addWidget(clear)
+        layout.addLayout(row)
+        self.engine_label = QLabel()
+        self.engine_label.setWordWrap(True)
+        layout.addWidget(self.engine_label)
+        row = QHBoxLayout()
+        self.download_button = QPushButton('Скачать модель LaMa (≈200 МБ)')
+        self.download_button.clicked.connect(self.download_model)
+        self.remove_button = QPushButton('Убрать закрашенное')
+        self.remove_button.setObjectName('accentButton')
+        self.remove_button.clicked.connect(self.remove_object)
+        row.addWidget(self.download_button)
+        row.addWidget(self.remove_button)
+        layout.addLayout(row)
+        self._show_engine()
+        return page
+
+    def _kie_tab(self, prompt):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        tip = QLabel('Для того, чего нет на фото: добавить или заменить предмет, сменить фон или стиль сцены. '
+                     'Фото отправляется в Kie.ai (хранится там около 3 дней). Перед отправкой будет показана цена.')
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        self.kie_prompt = QPlainTextEdit(prompt)
+        self.kie_prompt.setPlaceholderText('Например: поставь на стол рядом с упаковкой чашку чая, '
+                                           'свет как на фото, без текста')
+        layout.addWidget(self.kie_prompt, 1)
+        self.kie_reference = QCheckBox('Отправить эталон как образец стиля')
+        self.kie_reference.setEnabled(bool(self.reference_path))
+        layout.addWidget(self.kie_reference)
+        self.kie_price = QLabel()
+        self.kie_price.setWordWrap(True)
+        layout.addWidget(self.kie_price)
+        self.kie_button = QPushButton('Отправить в Kie…')
+        self.kie_button.setObjectName('accentButton')
+        self.kie_button.clicked.connect(self.run_kie)
+        layout.addWidget(self.kie_button)
+        self._show_price()
+        return page
+
+    # ------------------------------------------------------------ helpers
+    def _show_engine(self):
+        engine = self.inpainter.engine()
+        text = {'lama': 'Движок: LaMa (локально, бесплатно).',
+                'opencv': 'Движок: OpenCV — подходит для мелких предметов. Для крупных скачайте LaMa.',
+                'none': 'Движок удаления не установлен. Скачайте модель LaMa один раз.'}[engine]
+        self.engine_label.setText(text)
+        self.download_button.setVisible(engine != 'lama')
+
+    def _show_price(self):
+        try:
+            from cloud_credentials import get_api_key
+            has_key = bool(get_api_key('kie'))
+        except Exception:
+            has_key = False
+        price = pt.kie_edit_price()
+        if not has_key:
+            self.kie_price.setText('Ключ Kie.ai не задан: «AI-движки» → «Ключи API и расходы».')
+        else:
+            self.kie_price.setText('Примерная цена одной правки: '
+                                   + (f'${price:.2f}' if price is not None else 'неизвестна'))
+        self.kie_button.setEnabled(has_key)
+
+    def _reference(self):
+        if self._reference_image is None and self.reference_path:
+            self._reference_image = pt.open_photo(self.reference_path)
+        return self._reference_image
+
+    def color_params(self):
+        return {'reference': self._reference() if self.use_reference.isChecked() else None,
+                'strength': self.strength.value() / 100, 'keep': self.keep_brightness.isChecked(),
+                'lut': self.lut, 'lut_strength': self.lut_strength.value() / 100,
+                'adjust': pt.Adjustments(self.bright.value(), self.contrast.value(),
+                                         self.saturation.value(), self.warmth.value())}
+
+    @staticmethod
+    def apply_color(image, params):
+        out = image
+        if params['reference'] is not None:
+            out = pt.color_transfer(out, params['reference'], params['strength'], params['keep'])
+        if params['lut'] is not None and params['lut_strength'] > 0:
+            out = pt.apply_lut(out, params['lut'], params['lut_strength'])
+        return pt.adjust(out, params['adjust'])
+
+    def color_pending(self):
+        p = self.color_params()
+        return p['reference'] is not None or (p['lut'] is not None and p['lut_strength'] > 0) \
+            or not p['adjust'].is_neutral()
+
+    def _refresh_working(self):
+        self.thumb = self.working.copy()
+        self.thumb.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
+        self.original_thumb = self.original.copy()
+        self.original_thumb.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
+        self.canvas.set_photo(self.thumb)
+        self.undo_button.setEnabled(bool(self.undo))
+        self._update_preview()
+
+    def _show(self, image):
+        pix = pil_pixmap(image)
+        self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.SmoothTransformation))
+
+    def _update_preview(self):
+        try:
+            self._show(self.apply_color(self.thumb, self.color_params()))
+        except Exception as exc:
+            self.status.setText('Предпросмотр не построен: ' + str(exc))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'thumb'):
+            self._timer.start()
+
+    def _push(self, image):
+        self.undo.append(self.working)
+        del self.undo[:-UNDO_LIMIT]
+        self.working = image
+        self._refresh_working()
+
+    def undo_step(self):
+        if self.undo:
+            self.working = self.undo.pop()
+            self._refresh_working()
+            self.status.setText('Шаг отменён.')
+
+    def bake_color(self):
+        """Apply pending colour settings to the working copy (before another step)."""
+        if not self.color_pending():
+            return
+        self._push(self.apply_color(self.working, self.color_params()))
+        self.reset_color(update=False)
+
+    def reset_color(self, update=True):
+        for slider in (self.bright, self.contrast, self.saturation, self.warmth):
+            slider.blockSignals(True)
+            slider.setValue(0)
+            slider.blockSignals(False)
+        self.use_reference.setChecked(False)
+        self.lut = None
+        self.lut_label.setText('LUT не загружен')
+        if update:
+            self._update_preview()
+
+    def _busy(self, text):
+        self.status.setText(text)
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        for w in (self.save_button, self.remove_button, self.kie_button, self.download_button, self.undo_button):
+            w.setEnabled(False)
+
+    def _idle(self):
+        self.progress.setVisible(False)
+        self.job = None
+        self.save_button.setEnabled(True)
+        self.remove_button.setEnabled(True)
+        self.download_button.setEnabled(True)
+        self.undo_button.setEnabled(bool(self.undo))
+        self._show_price()
+        self._show_engine()
+
+    def _start(self, fn, on_done, text):
+        self._busy(text)
+        job = _Job(fn)
+        job.done.connect(on_done)
+        job.failed.connect(self._failed)
+        job.progress.connect(self._progress)
+        job.finished.connect(self._idle)
+        self.job = job
+        job.start()
+
+    def _failed(self, message):
+        self.status.setText('Не выполнено: ' + message)
+        QMessageBox.warning(self, 'Фото-инструменты', message)
+
+    def _progress(self, done, total):
+        if total:
+            self.progress.setRange(0, total)
+            self.progress.setValue(done)
+
+    # ------------------------------------------------------------ actions
+    def pick_reference(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Эталон', str(Path(self.source_path).parent),
+                                              'Изображения (*.jpg *.jpeg *.png *.webp *.bmp)')
+        if not path:
+            return
+        if Path(path).resolve() == Path(self.source_path).resolve():
+            QMessageBox.information(self, 'Эталон', 'Эталон должен отличаться от исходного фото.')
+            return
+        self.reference_path, self._reference_image = path, None
+        self.reference_label.setText(Path(path).name)
+        self.use_reference.setEnabled(True)
+        self.kie_reference.setEnabled(True)
+        self.use_reference.setChecked(True)
+
+    def pick_lut(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'LUT', '', 'LUT (*.cube)')
+        if not path:
+            return
+        try:
+            self.lut = pt.parse_cube(Path(path).read_text(encoding='utf-8', errors='replace'))
+        except (OSError, pt.PhotoToolError) as exc:
+            QMessageBox.warning(self, 'LUT', str(exc))
+            return
+        self.lut_label.setText(self.lut.title or Path(path).name)
+        self._update_preview()
+
+    def download_model(self):
+        if QMessageBox.question(self, 'Модель LaMa',
+                                'Скачать модель удаления объектов LaMa (≈200 МБ, Hugging Face, '
+                                'лицензия Apache-2.0)? Скачивается один раз.') != QMessageBox.StandardButton.Yes:
+            return
+
+        def work(job):
+            return pt.download_lama(self.models_dir, progress=lambda d, t: job.progress.emit(d, t))
+        self._start(work, lambda _p: self.status.setText('Модель LaMa установлена.'), 'Скачиваю LaMa…')
+
+    def remove_object(self):
+        if not self.canvas.has_mask():
+            QMessageBox.information(self, 'Удалить объект', 'Сначала закрасьте кистью то, что нужно убрать.')
+            return
+        mask = self.canvas.mask_image()  # read before baking colour: that redraws the canvas
+        self.bake_color()
+        mask = mask.resize(self.working.size, Image.Resampling.NEAREST)
+        image = self.working
+
+        def work(_job):
+            return self.inpainter.remove(image, mask)
+
+        def done(result):
+            picture, engine = result
+            self._push(picture)
+            self.status.setText('Объект убран (' + ('LaMa' if engine == 'lama' else 'OpenCV') + '). '
+                                'Если остались следы — закрасьте их и повторите.')
+        self._start(work, done, 'Убираю объект…')
+
+    def run_kie(self):
+        prompt = self.kie_prompt.toPlainText().strip()
+        if not prompt:
+            QMessageBox.information(self, 'ИИ-правка', 'Опишите, что изменить на фото.')
+            return
+        price = pt.kie_edit_price()
+        shown = f'${price:.2f}' if price is not None else 'неизвестна (спишется по тарифу Kie)'
+        answer = QMessageBox.question(
+            self, 'Платная правка в Kie.ai',
+            f'Отправить фото в Kie.ai ({pt.KIE_EDIT_MODEL})?\n\nПримерная цена: {shown}\n'
+            'Фото хранится у Kie около 3 дней. Результат сохранится как новая версия, оригинал не меняется.')
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status.setText('ИИ-правка отменена, деньги не списаны.')
+            return
+        self.bake_color()
+        approved = price if price is not None else 0.0
+        reference = self.reference_path if self.kie_reference.isChecked() else None
+        image = self.working
+        folder = Path(tempfile.mkdtemp(prefix='aismm_kie_'))
+
+        def work(_job):
+            source = pt.save_result(image, folder / 'source.jpg')
+            out = pt.kie_edit(source, prompt, folder / 'result.png', approved_usd=approved, reference=reference)
+            return pt.open_photo(out)
+
+        def done(picture):
+            self._push(picture)
+            self.status.setText('ИИ-правка готова. Проверьте результат и сохраните версию.')
+        self._start(work, done, 'Kie обрабатывает фото… обычно до минуты')
+
+    def save_version(self):
+        """One new project result; the source photo stays as it was."""
+        final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
+        if not self.undo and not self.color_pending():
+            QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет или уберите объект.')
+            return
+        try:
+            path = save_project_result(self.studio, self.project_id, final)
+        except Exception as exc:
+            QMessageBox.warning(self, 'Сохранить версию', 'Версия не сохранена: ' + str(exc))
+            return
+        self.saved.emit(path)
+        self.status.setText('Сохранено: ' + Path(path).name)
+
+    def reject(self):
+        if self.job is not None and self.job.isRunning():
+            QMessageBox.information(self, 'Фото-инструменты', 'Дождитесь окончания операции.')
+            return
+        super().reject()
+
+
+def save_project_result(studio, project_id, image) -> str:
+    """Write ``image`` as a new result of ``project_id`` through the same
+    verified commit as every other media result."""
+    from media_result_ownership import commit_owned_image
+    workspace = studio.core.workspace(project_id)
+    output = workspace / 'processed' / (uuid4().hex + '.jpg')
+    pt.save_result(image, output)
+    saved = commit_owned_image(studio.db, project_id, output, output, workspace)
+    if studio.current_project == project_id:
+        studio.add_result_version(saved)
+    try:
+        studio.register_ready_result(saved, project_id=project_id)
+    except Exception as exc:  # the version is saved; publication staging is retried later
+        studio.append_chat('Система', 'Версия сохранена, но не добавлена в публикации: ' + str(exc))
+    studio.append_chat('Система', 'Сохранена новая версия фото: ' + Path(saved).name + '. Оригинал не изменён.')
+    return saved
+
+
+def open_tools(studio, *, models_dir, tab='color', prompt='', use_reference=None):
+    source = getattr(getattr(studio, 'source', None), 'path', None)
+    if not studio.current_project or not source:
+        studio.append_chat('Система', 'Выберите проект и исходную фотографию в разделе «Обработка контента».')
+        return None
+    existing = getattr(studio, 'photo_tools_dialog', None)
+    if existing is not None and existing.isVisible():
+        existing.raise_()
+        return existing
+    dialog = PhotoToolsDialog(studio, models_dir=models_dir, tab=tab, prompt=prompt, use_reference=use_reference)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.destroyed.connect(lambda *_: setattr(studio, 'photo_tools_dialog', None))
+    studio.photo_tools_dialog = dialog
+    dialog.show()
+    return dialog
+
+
+def route_instruction(studio, text, *, models_dir, use_reference=None) -> bool:
+    """Chat photo command → photo tools.  False leaves it to the older engines
+    (a generative command without a Kie key)."""
+    kind = classify(text)
+    if kind == 'generative':
+        try:
+            from cloud_credentials import get_api_key
+            if not get_api_key('kie'):
+                return False
+        except Exception:
+            return False
+    dialog = open_tools(studio, models_dir=models_dir, tab=kind, prompt=text, use_reference=use_reference)
+    if dialog is None:
+        return False
+    hint = {'color': 'Открыл «Фото-инструменты» → «Цвет и стиль» с настройками по вашей просьбе. '
+                     'Проверьте предпросмотр и нажмите «Сохранить версию».',
+            'remove': 'Открыл «Фото-инструменты» → «Удалить объект». Закрасьте кистью то, что нужно убрать, '
+                      'и нажмите «Убрать закрашенное».',
+            'generative': 'Открыл «Фото-инструменты» → «ИИ-правка (Kie)» с вашим описанием. '
+                          'Цена будет показана перед отправкой.'}[kind]
+    studio.append_chat('AI-менеджер', hint)
+    return True
