@@ -21,7 +21,7 @@
     "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; a live call with the owner key is planned for stage 7",
     "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
     "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat",
-    "Q11 deviation awaiting owner decision: the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
+    "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
     "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)"
   ]
 }
