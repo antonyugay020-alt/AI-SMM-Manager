@@ -2,9 +2,11 @@ name: AI SMM / Independent cloud reviews
 
 # SECURITY: pull_request_target runs the review script from the trusted base branch.
 # It never checks out or executes code from the proposed PR, only reads its diff.
+# OPTIONAL since 2026-12-17 (owner decision Q3): runs only when the PR carries the
+# `ai-review` label. Required PR check is the cross-platform regression (ci.yml).
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled, synchronize]
 
 permissions:
   contents: read
@@ -19,7 +21,9 @@ concurrency:
 
 jobs:
   independent-review:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'ai-review')
     strategy:
       fail-fast: false
       matrix:

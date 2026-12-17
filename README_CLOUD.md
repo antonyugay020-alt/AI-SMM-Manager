@@ -1,5 +1,11 @@
 # AI SMM Manager — cloud development workspace (NOT RELEASE)
 
+> **Superseded on 2026-12-17.** The process below (Codex-driven branches, mandatory
+> multi-provider reviews, 10/10 Windows E2E on a self-hosted VM) is no longer the
+> release path. Current rules: `AI_SMM_Work_Architecture_A75/AGENTS.md` and
+> `RELEASE_POLICY.md`; decisions and plan: `PROJECT_VISION.md`, section
+> "Решения декабря 2026". This file is kept for reference.
+
 This is a **development repository** with current application sources, mirrored developer source modules, full regression corpus, GitHub Actions, and an external Windows E2E supervisor. It is **not** an accepted Windows release. Previous native Windows validation failed. No command in this repository silently changes that result.
 
 ## Ownership and execution
