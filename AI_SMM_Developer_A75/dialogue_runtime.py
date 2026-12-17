@@ -14,7 +14,7 @@ from uuid import uuid4
 from durable_json import atomic_write_json
 
 OPERATIONS=('respond','clarify','inspect','cancel_pending','create_bundle','create_text','revise_saved','resume',
-            'answer_clarification','open_document','rename_document','project_control','image_edit','video_trim')
+            'answer_clarification','open_document','rename_document','project_control','image_edit','video_trim','research')
 KINDS=('none','bundle','strategy','calendar','plans','tasks','analytics')
 FIELDS=('operation','artifact_kind','target_ids','source_id','message_ids','reply','reason',
         'include_current_instruction','new_title','control_scope','use_reference','start','end','offset','length','schedule','requested_media','reuse_structure')
@@ -138,6 +138,7 @@ class DialogueContract:
         if suffix in ('.png','.jpg','.jpeg','.webp','.bmp','.tif','.tiff') and any(caps.get(key) for key in ('image_local_legacy','image_cloud_optional','advanced_local_image_edit')):
             allowed.add('image_edit')
         if suffix in ('.mp4','.mov','.mkv','.avi','.webm') and caps.get('video_trim_ffmpeg') is True:allowed.add('video_trim')
+        if caps.get('web_research') is True:allowed.add('research')
         return tuple(op for op in OPERATIONS if op in allowed)
 
     def schema(self):
@@ -293,7 +294,10 @@ TOOL_DESCRIPTIONS={
  'open_document':'Открыть выбранный документ.', 'rename_document':'Переименовать выбранный документ.',
  'project_control':'Запросить подтверждаемое удаление выбранных объектов текущего проекта. Сам AI ничего не удаляет.',
  'image_edit':'Передать текущую инструкцию выбранному графическому инструменту. use_reference задаёт необходимость выбранного эталона.',
- 'video_trim':'Передать выбранное видео с явно определённым интервалом инструменту монтажа.'}
+ 'video_trim':'Передать выбранное видео с явно определённым интервалом инструменту монтажа.',
+ 'research':'Найти в интернете примеры, практики и ограничения и дать владельцу советы со ссылками на источники. '
+    'Подходит, когда владелец не знает, как вести проект или сферу, просит идеи, примеры конкурентов или актуальные правила. '
+    'Поиск платный; документы проекта не меняются.'}
 
 
 def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):

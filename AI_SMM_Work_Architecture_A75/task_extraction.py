@@ -1,0 +1,104 @@
+"""Выделение заданий и требований из реплики владельца (решения Q20, п. 4).
+
+Qt-free. Смысл реплики понимает модель, а не поиск слов: программа только
+проверяет структуру ответа. Результат показывается владельцу карточкой и
+ничего не запускает сам.
+"""
+from __future__ import annotations
+
+import json
+
+from assistant_tasks import SECTIONS
+
+MAX_TASKS = 10
+MAX_REQUIREMENTS = 10
+
+SYSTEM = (
+    'Ты помощник SMM-менеджера. Прочитай реплику владельца проекта и выдели из неё:\n'
+    '1) tasks — отдельные работы, которые владелец поручает или хочет сделать (пост, серия постов, '
+    'стратегия, план, обработка фото или видео, анализ и т. п.). Каждая работа — один элемент: '
+    'title (коротко, по-русски), section (одно из: ' + ', '.join(SECTIONS) + '), details '
+    '(важные условия этой работы: сроки, количество, площадка).\n'
+    '2) requirements — постоянные требования и пожелания к работе по проекту в целом '
+    '(тон, запреты, фирменные цвета, что нельзя обещать). Требование — короткая самостоятельная фраза.\n'
+    'Не выдумывай того, чего в реплике нет. Вопросы, приветствия и обсуждение без поручения дают '
+    'пустые списки. Если не хватает деталей, всё равно запиши задание, а в details отметь, что уточнить.\n'
+    'Ответь одним JSON-объектом: {"tasks": [...], "requirements": [...]}.')
+
+
+class ExtractionError(ValueError):
+    pass
+
+
+def validate_card(value) -> dict:
+    if not isinstance(value, dict):
+        raise ExtractionError('Модель вернула не объект')
+    tasks, requirements = value.get('tasks', []), value.get('requirements', [])
+    if not isinstance(tasks, list) or not isinstance(requirements, list):
+        raise ExtractionError('Поля tasks и requirements должны быть списками')
+    clean_tasks = []
+    for item in tasks[:MAX_TASKS]:
+        if not isinstance(item, dict):
+            continue
+        title = ' '.join(str(item.get('title') or '').split())[:200]
+        if not title:
+            continue
+        section = item.get('section') if item.get('section') in SECTIONS else 'other'
+        clean_tasks.append({'title': title, 'section': section,
+                            'details': ' '.join(str(item.get('details') or '').split())[:1000]})
+    clean_requirements = []
+    for item in requirements[:MAX_REQUIREMENTS]:
+        text = ' '.join(str(item or '').split())[:500] if not isinstance(item, (dict, list)) else ''
+        if text and text.casefold() not in {r.casefold() for r in clean_requirements}:
+            clean_requirements.append(text)
+    return {'tasks': clean_tasks, 'requirements': clean_requirements}
+
+
+def _parse(raw):
+    text = str(raw or '').strip()
+    if text.startswith('```'):
+        text = text.strip('`')
+        text = text[text.find('{'):] if '{' in text else text
+    start, end = text.find('{'), text.rfind('}')
+    if start < 0 or end < start:
+        raise ExtractionError('В ответе модели нет JSON-объекта')
+    try:
+        return json.loads(text[start:end + 1])
+    except ValueError as exc:
+        raise ExtractionError('Некорректный JSON в ответе модели') from exc
+
+
+def extract_task_card(message, project, *, model, rules=(), timeout=120, report=None) -> dict:
+    """Return {'tasks': [...], 'requirements': [...], 'model': model}."""
+    payload = {'utterance': str(message),
+               'project': {k: project.get(k) for k in ('name', 'category', 'description')} if isinstance(project, dict) else {},
+               'already_saved_requirements': list(rules)}
+    messages = [{'role': 'system', 'content': SYSTEM},
+                {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]
+    from text_providers import call_text, parse_cloud_model
+    if parse_cloud_model(model) is not None:
+        response = call_text(model, messages, timeout=timeout, response_format='json_object')
+    else:
+        from ollama_resilience import request_chat
+        response = request_chat({'model': model, 'stream': False, 'think': False, 'format': 'json',
+                                 'messages': messages, 'options': {'temperature': 0}},
+                                stage='AI: выделение заданий и требований', timeout=timeout,
+                                attempts=1, report=report)
+    card = validate_card(_parse((response.get('message') or {}).get('content', '')))
+    known = {str(r).casefold() for r in rules}
+    card['requirements'] = [r for r in card['requirements'] if r.casefold() not in known]
+    card['model'] = model
+    return card
+
+
+def card_needs_confirmation(card, operation) -> bool:
+    """Show the card for new work, several tasks or new requirements (Q20).
+
+    Continuations of already confirmed work, plain answers and free navigation
+    run without a card.
+    """
+    if operation in ('create_bundle', 'create_text', 'revise_saved', 'research'):
+        return True
+    if not isinstance(card, dict):
+        return False
+    return len(card.get('tasks') or []) >= 2 or bool(card.get('requirements'))

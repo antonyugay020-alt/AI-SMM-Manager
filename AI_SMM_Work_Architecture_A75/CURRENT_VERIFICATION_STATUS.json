@@ -4,9 +4,9 @@
   "updated": "2026-12-17",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 2,
+    "current": 3,
     "total": 11,
-    "name": "Foundation: keys in Windows Credential Manager, Claude and Kie providers, cost ledger, hardware profiles"
+    "name": "Assistant: Claude coordinator with per-project consent, task card, project rules, web research"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -19,6 +19,8 @@
     "Owner checklist on Windows/RTX 2080 SUPER not yet run for any 1.0 build",
     "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests",
     "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; a live call with the owner key is planned for stage 7",
-    "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key"
+    "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
+    "Stage 3b (next PR): Claude Sonnet as text author with Claude Haiku review, at most 2 repair rounds (Q11); generation still uses the local author and reviewer panel",
+    "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat"
   ]
 }

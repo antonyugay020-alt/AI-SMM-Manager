@@ -6,6 +6,9 @@ Only transport failures allow local fallback, never schema/contract violations.
 from __future__ import annotations
 import os
 
+# Cloud coordinators: OpenAI (legacy option) and Claude (решение Q10).
+_CLOUD_PREFIXES = ('openai/', 'anthropic/')
+
 
 def _unambiguously_casual(payload):
     """Only shortcut unmistakably casual turns; ambiguous/project requests use GPT."""
@@ -50,19 +53,26 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
     if mode not in {'hybrid', 'gpt', 'local'}:
         raise ValueError('AI_SMM_DIALOGUE_MODE должен быть hybrid, gpt или local')
     local = str(os.environ.get('AI_SMM_LOCAL_DIALOGUE_MODEL', 'qwen3:8b')).strip()
-    if mode == 'local' or (mode == 'hybrid' and primary.startswith('openai/') and _unambiguously_casual(payload)):
-        if not local or local.startswith('openai/'):
+    if mode == 'local' or (mode == 'hybrid' and primary.startswith(_CLOUD_PREFIXES) and _unambiguously_casual(payload)):
+        if not local or local.startswith(_CLOUD_PREFIXES):
             raise ValueError('Локальная модель диалога должна быть моделью Ollama')
         if report:
             report('central_local_dialogue', model=local, reason='local_mode' if mode == 'local' else 'casual_turn')
         from ollama_resilience import request_chat
         return request_chat({**payload, 'model': local}, stage=stage,
                             timeout=timeout, attempts=attempts, report=report)
-    if not primary.startswith('openai/'):
+    if not primary.startswith(_CLOUD_PREFIXES):
         from ollama_resilience import request_chat
         return request_chat(payload, stage=stage, timeout=timeout, attempts=attempts, report=report)
     from text_providers import call_text
-    cloud_payload = {'model': primary, 'messages': payload['messages']}
+    messages = list(payload['messages'])
+    if primary.startswith('anthropic/') and isinstance(payload.get('format'), dict):
+        # Claude has no schema-free JSON mode: give it the exact plan schema.
+        # The reply is still validated against DialogueContract.schema().
+        import json
+        messages.append({'role': 'system', 'content': 'JSON-схема ответа (верни объект строго по ней, все поля обязательны): '
+                         + json.dumps(payload['format'], ensure_ascii=False)})
+    cloud_payload = {'model': primary, 'messages': messages}
     try:
         # The model's JSON is *always* checked against DialogueContract.schema()
         # in understand_dialogue; a JSON-object transport is not acceptance.
@@ -72,7 +82,7 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
         if os.environ.get('AI_SMM_CENTRAL_FALLBACK', '1').strip() == '0':
             raise
         backup = str(os.environ.get('AI_SMM_CENTRAL_FALLBACK_MODEL', 'qwen3:8b')).strip()
-        if not backup or backup.startswith('openai/'):
+        if not backup or backup.startswith(_CLOUD_PREFIXES):
             raise RuntimeError('Некорректная локальная резервная модель') from exc
         if report:
             report('central_coordinator_fallback', primary=primary,

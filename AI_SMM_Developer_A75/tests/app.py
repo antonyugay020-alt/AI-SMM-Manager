@@ -322,9 +322,11 @@ class DialogueWorker(QThread):
     done=Signal(object)
     failed=Signal(str)
     progress=Signal(dict)
-    def __init__(self,message,snapshot,workspace,turn_id):
+    card_ready=Signal(object)
+    def __init__(self,message,snapshot,workspace,turn_id,models=None):
         super().__init__()
         self.message,self.snapshot,self.workspace,self.turn_id=message,snapshot,workspace,turn_id
+        self.models=models or {}
     def run(self):
         from dialogue_runtime import understand_dialogue,save_turn
         from diagnostic_report import capture_task
@@ -333,8 +335,10 @@ class DialogueWorker(QThread):
                       project_id=self.snapshot['project_id'],snapshot=self.snapshot)
             from execution_time_budget import worker_model_budget
             with worker_model_budget('dialogue'), capture_task(self.workspace,self.message):
-                plan=understand_dialogue(self.message,self.snapshot,model=CENTRAL_MODEL,turn_id=self.turn_id,
-                    report=lambda stage,**details:self.progress.emit({'stage':stage,**details}))
+                plan=understand_dialogue(self.message,self.snapshot,model=self.models.get('central') or CENTRAL_MODEL,
+                    turn_id=self.turn_id,report=lambda stage,**details:self.progress.emit({'stage':stage,**details}))
+                from assistant_controller import run_extraction
+                self.card_ready.emit(run_extraction(self.message,self.snapshot,plan,self.models))
             save_turn(self.workspace,self.turn_id,status='plan_prepared',completion_verified=False,decision=plan.action,
                       protocol_normalizations=list(plan.normalizations))
             self.done.emit(plan)
@@ -1318,6 +1322,8 @@ class Studio(QMainWindow):
         from application_core import ApplicationRuntime
         from project_workspace_runtime import ProjectWorkspaceResolver
         self.core = ApplicationRuntime(self.db, ProjectWorkspaceResolver(self.db))
+        from assistant_controller import AssistantController
+        self.assistant = AssistantController(self)
         self.core.configure_project_control(ROOT / 'backups')
         # One atomic startup fence for text/model and batch worker attempts.
         # No Qt-local interpretation of which incomplete projects to discard.
@@ -4541,16 +4547,21 @@ class Studio(QMainWindow):
         self.task_semantic_kind=None
         self.task_execution_claim=None
         self.task_dialogue_turn_id=None
+        assistant=getattr(self,'assistant',None)
+        models=assistant.models_for_turn(project_id) if assistant is not None else {}
+        self._turn_models=models
         try:
             snapshot=self.core.conversations.snapshot(project_id,selected_id=self.active_document_id,
                 current_message_id=inserted_message_id,
                 ui_context={'section':self.active_section,'source_path':str(self.source.path) if self.source.path else None,
-                    'reference_path':str(self.reference.path) if self.reference.path else None,'capabilities':available_tools()})
+                    'reference_path':str(self.reference.path) if self.reference.path else None,
+                    'capabilities':{**available_tools(),'web_research':bool(models.get('cloud'))}})
         except (ValueError,TypeError,KeyError,sqlite3.Error,RuntimeError) as exc:
             self.task_failed('Не удалось прочитать состояние проекта: '+str(exc));return
-        self._resolved_dialogue=None;self._dialogue_error=None
+        self._resolved_dialogue=None;self._dialogue_error=None;self._resolved_card=None
         self.task_dialogue_turn_id=turn_id
-        worker=DialogueWorker(msg,snapshot,str(self.core.workspace(self.current_project)),self.task_dialogue_turn_id)
+        worker=DialogueWorker(msg,snapshot,str(self.core.workspace(self.current_project)),self.task_dialogue_turn_id,models)
+        worker.card_ready.connect(self._dialogue_card_ready)
         self.dialogue_worker=worker;self.task_worker=worker
         worker.done.connect(self._dialogue_resolved)
         worker.failed.connect(self._dialogue_failed)
@@ -4565,6 +4576,8 @@ class Studio(QMainWindow):
         worker.start()
 
     def _dialogue_resolved(self,plan):self._resolved_dialogue=plan
+
+    def _dialogue_card_ready(self,card):self._resolved_card=card
 
     def _dialogue_failed(self,error):self._dialogue_error=error
 
@@ -4635,6 +4648,9 @@ class Studio(QMainWindow):
             from dialogue_execution import validate_live_plan,canonical_request,compile_execution
             validate_live_plan(self.db,self.current_project,plan)
             a=plan.action;op=a['operation']
+            assistant=getattr(self,'assistant',None)
+            if assistant is not None and not assistant.card_gate(plan,getattr(self,'_resolved_card',None),getattr(self,'_turn_models',None)):
+                return
             if op in ('respond','clarify'):
                 clarification=(canonical_request(plan),json.dumps(a,ensure_ascii=False)) if op=='clarify' else None
                 # User reply, clarification registry and intake completion have
@@ -4678,6 +4694,10 @@ class Studio(QMainWindow):
                     self._finish_dialogue_intake(plan.project_id,plan.turn_id)
                 else:
                     self._fail_dialogue_intake(plan.project_id,plan.turn_id)
+                return
+            elif op=='research':
+                self.assistant.start_research(plan,getattr(self,'_turn_models',None) or {})
+                self._record_dialogue_projection(workspace,plan.turn_id,status='research_started',completion_verified=False)
                 return
             elif op in ('image_edit','video_trim'):
                 if str(self.source.path or '')!=str(plan.snapshot['ui_context'].get('source_path') or ''):
