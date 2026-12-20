@@ -16,9 +16,9 @@ from semantic_editor import POLICY_VERSION, REVIEW_VERSION
 class ModelSchemaNormalizationTests(unittest.TestCase):
     def test_release_version_visible(self):
         from version_info import APP_VERSION, STAGE_NUMBER, BUILD_LABEL
-        self.assertGreaterEqual(STAGE_NUMBER,73)
-        self.assertTrue(APP_VERSION.startswith(f'{STAGE_NUMBER}.'))
-        self.assertIn(f'Stage {STAGE_NUMBER} · v{APP_VERSION}',BUILD_LABEL)
+        self.assertGreaterEqual(STAGE_NUMBER,1)
+        self.assertRegex(APP_VERSION, r'^1\.0(-(rc|preview-)\d+)?$')
+        self.assertIn(f'v{APP_VERSION}',BUILD_LABEL)
 
     def test_audience_list_is_normalized_without_fabricating_content(self):
         original={'id':'10/Пн', 'topic':'Как выбрать комнатное растение',

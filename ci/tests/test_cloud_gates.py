@@ -113,3 +113,22 @@ def test_clean_candidate_uses_actual_release_guard_without_release_claim(tmp_pat
     assert report['release_status']=='NOT_RELEASE'
     assert Path(report['archive']).is_file()
     assert Path(report['clean_candidate'],'PACKAGE_MANIFEST.json').is_file()
+
+def test_release_named_candidate_matches_version_and_ships_checklist(tmp_path):
+    import sys, zipfile
+    from build_candidate import build, SOURCE
+    sys.path.insert(0, str(SOURCE))
+    import release_guard
+    from version_info import APP_VERSION
+    report = build(tmp_path / 'rc', f'AI_SMM_Manager_{APP_VERSION}_NOT_RELEASE.zip')
+    archive = Path(report['archive'])
+    assert archive.name == f'AI_SMM_Manager_{APP_VERSION}_NOT_RELEASE.zip'
+    assert report['release_status'] == 'NOT_RELEASE'
+    with zipfile.ZipFile(archive) as z:
+        names = set(z.namelist())
+    root = 'AI_SMM_Work_Architecture_A75/'
+    for name in ('CHECKLIST_1.0_RU.md', 'RELEASE_NOTES.md', 'project_panel.py', 'RUN_AI_SMM_MANAGER.cmd'):
+        assert root + name in names
+    assert not any('/test_' in n for n in names)
+    assert set(release_guard.RELEASE_CHECKS) >= {'regression_linux_windows', 'graph_links', 'owner_project_intake'}
+    assert len(release_guard.RELEASE_CHECKS) == 12
