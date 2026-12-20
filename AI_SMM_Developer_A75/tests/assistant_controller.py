@@ -54,6 +54,9 @@ class AssistantController:
     def card_gate(self, plan, card, models) -> bool:
         """Return True to continue with the plan, False when the turn is settled here."""
         from task_extraction import card_needs_confirmation
+        launcher = getattr(self.studio, 'launcher', None)
+        if launcher is not None and launcher.owns(plan.turn_id):
+            return True  # шаг «Запуска проекта» уже подтверждён карточкой комплекта
         op = plan.action['operation']
         if card is None or op in NO_CARD or not card_needs_confirmation(card, op):
             return True

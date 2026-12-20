@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Stage 11: release candidate 1.0-rc1. version_info.APP_VERSION=1.0-rc1; release_guard.RELEASE_CHECKS follow the 1.0 criterion (regression_linux_windows, graph_links and the ten owner checklist items); every production module of the plan is required in the package; .github/workflows/release.yml builds the ZIP from a tag v<version> after the full regression and publishes it as a GitHub pre-release with SHA256SUMS.txt and CHECKLIST_1.0_RU.md; final 1.0 needs the release profile with the owner results"
+    "name": "Release candidate 1.0-rc2 (after stage 11): project launch — one command or a new project offers the starter set (strategy, launch plan with flowchart, weekly content plan, shooting tasks with storyboard) and runs it step by step through the chat path after confirmation (Q28). Stage 11: release candidate 1.0-rc1 (superseded). version_info.APP_VERSION=1.0-rc1 (superseded); release_guard.RELEASE_CHECKS follow the 1.0 criterion (regression_linux_windows, graph_links and the ten owner checklist items); every production module of the plan is required in the package; .github/workflows/release.yml builds the ZIP from a tag v<version> after the full regression and publishes it as a GitHub pre-release with SHA256SUMS.txt and CHECKLIST_1.0_RU.md; final 1.0 needs the release profile with the owner results"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -20,7 +20,7 @@
     "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests",
     "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; no live call yet: the owner key is needed; the photo edit sends prompt, image_urls and output_format=png to google/nano-banana-edit",
     "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
-    "Tasks saved to «Задачи» are not yet run automatically one after another; the owner sends them to the chat",
+    "Tasks saved to «Задачи» from a conversation are not run automatically one after another (only the project launch steps are); the owner sends them to the chat",
     "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
     "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)",
     "Voice: real Piper→Whisper round trip verified on Linux CPU (whisper small); microphone, speakers, F9 and CUDA recognition are verified only by the owner checklist on Windows",
@@ -37,7 +37,8 @@
     "Intake: PDF text is read with pypdf; scanned PDFs without a text layer give no text and are listed as not read; .doc and .xls (old binary formats) are not read",
     "Intake: links are studied by web search only with a Claude key and cloud consent; otherwise they are listed in the report",
     "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows",
-    "Release 1.0: waits for the owner checklist (CHECKLIST_1.0_RU.md) on Windows/RTX 2080 SUPER for the same source fingerprint as the candidate"
+    "Release 1.0: waits for the owner checklist (CHECKLIST_1.0_RU.md) on Windows/RTX 2080 SUPER for the same source fingerprint as the candidate",
+    "Project launch (Q28) is verified with a fake model and with a real window whose model is unreachable (stop-and-save path); the full live run happens on the owner PC"
   ],
   "graph_links": {
     "checked": "2026-12-20",
