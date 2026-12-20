@@ -1,12 +1,12 @@
 {
   "status": "IN_DEVELOPMENT",
   "target": "1.0",
-  "updated": "2026-12-17",
+  "updated": "2026-12-19",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 9,
+    "current": 10,
     "total": 11,
-    "name": "Stage 9: publications. The «Посты и пакет» tab of «Публикации» reads the posts of a content plan (week/day slots get dates from the plan start), keeps a separate hashtags field written back into the plan (brand set of the project plus 5-10 picked by the model, at most 30, no repeats), links media to posts with suggestions by format, date and topic words and shows posts without media, builds a package (one folder ГГГГ-ММ-ДД_формат_тема per post with copied media and caption.txt, one index.html with previews and copy buttons), marks posts as published, reminds to enter figures from day 3, takes figures by hand or from a screenshot read by Claude, matches an Instagram archive (JSON) to plan posts and shows statistics by format"
+    "name": "Stage 10: project management. «Принять проект» reads folders and files (Word, PDF, Excel, CSV, PowerPoint, text, RTF), photos and video, an Instagram archive, links and the owner story; sorts documents into sections (keywords, refined by the model when allowed), finds duplicates by content, shows the layout for confirmation, creates documents, copies media, writes the archive history and an intake report with gaps and a plan; originals are never changed. «Что дальше» on the home page shows up to 5 items (publications today/tomorrow without media, missed posts, figures to enter, stale linked documents, missing strategy or plan, no Stories) with [Сделать] [Позже] [Не напоминать]; content advice from the model once a day with cloud consent or on «Обновить советы»; a short «Сегодня важно» briefing when a project opens; urgent items as Windows tray notifications, checked every 30 minutes, once a day each"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -33,6 +33,9 @@
     "Publications: the «Опубликовано» mark is set in the program; index.html is a static page and only shows the mark as of the build",
     "Publications: figures from a screenshot are read by Claude vision with a fake client in tests; the first live call happens on the owner PC with the owner key and cloud consent",
     "Publications: the Instagram archive is parsed from its JSON form (posts_N.json, reels.json, stories.json) with synthetic archives in tests; a real archive of the owner account is checked only by the owner checklist; the archive has no likes or reach, so figures are still entered by hand or from a screenshot",
-    "Publications: reminders to enter figures are shown in the «Посты и пакет» tab; Windows notifications come with stage 10"
+    "Publications: reminders to enter figures are shown in the «Посты и пакет» tab and in «Что дальше»; urgent publications also come as Windows tray notifications",
+    "Intake: PDF text is read with pypdf; scanned PDFs without a text layer give no text and are listed as not read; .doc and .xls (old binary formats) are not read",
+    "Intake: links are studied by web search only with a Claude key and cloud consent; otherwise they are listed in the report",
+    "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows"
   ]
 }

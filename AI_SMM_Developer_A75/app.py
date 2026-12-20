@@ -1671,6 +1671,9 @@ class Studio(QMainWindow):
         dash_layout.addWidget(self.dashboard_subtitle)
         self.dashboard_metrics = QHBoxLayout()
         dash_layout.addLayout(self.dashboard_metrics)
+        from project_panel import ProjectManagement
+        self.management = ProjectManagement(self)
+        dash_layout.addWidget(self.management.panel)
         dash_layout.addWidget(QLabel('РАЗДЕЛЫ ПРОЕКТА'))
         dash_grid = QVBoxLayout()
         for row in [
@@ -1688,7 +1691,11 @@ class Studio(QMainWindow):
             dash_grid.addLayout(h)
         dash_layout.addLayout(dash_grid)
         dash_layout.addStretch()
-        self.section_stack.addWidget(self.dashboard)
+        self.dashboard_scroll = QScrollArea()
+        self.dashboard_scroll.setWidgetResizable(True)
+        self.dashboard_scroll.setFrameShape(QFrame.NoFrame)
+        self.dashboard_scroll.setWidget(self.dashboard)
+        self.section_stack.addWidget(self.dashboard_scroll)
         self.build_publishing_page()
         vertical.addWidget(self.section_stack)
         self.active_section = 'overview'
@@ -2355,6 +2362,7 @@ class Studio(QMainWindow):
         while self.dashboard_metrics.count():
             item = self.dashboard_metrics.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         project_count,current_docs,current_name = self.core.data.counts(self.current_project)
         self.dashboard_subtitle.setText('Активный проект: ' + current_name if current_name else 'Выбери проект слева.')
@@ -2363,6 +2371,8 @@ class Studio(QMainWindow):
             card.setObjectName('metricCard')
             card.setMinimumHeight(94)
             self.dashboard_metrics.addWidget(card)
+        management=getattr(self,'management',None)
+        if management is not None:management.refresh()
 
     def apply_workspace_theme(self):
         self.setStyleSheet('''
@@ -3001,6 +3011,8 @@ class Studio(QMainWindow):
         self.show_section(self.project_section_state.get(self.current_project, 'overview'))
         self.update_dashboard()
         QTimer.singleShot(0,self.offer_resume_batch)
+        management=getattr(self,'management',None)
+        if management is not None:QTimer.singleShot(0,management.project_opened)
         # Opening a project does not implicitly place all its files in the working area.
 
     def drag_project_asset(self, supported_actions):

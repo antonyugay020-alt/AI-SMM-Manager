@@ -489,7 +489,8 @@ if sys.argv[2] == '1':
     studio.source.show_file(str(clip))
     from types import SimpleNamespace
     from test_stage8_media_commands import FakeTranscriber
-    studio.voice = SimpleNamespace(transcriber=FakeTranscriber())
+    studio.voice = SimpleNamespace(transcriber=FakeTranscriber(), assistant_replied=lambda text: None,
+                                   shutdown=lambda: None)
     from video_edit_worker import start_video_edit
     worker = start_video_edit(studio, [{'tool': 'video_crop', 'aspect': '9:16'}, {'tool': 'video_subtitles'}])
     studio.video_worker = worker
@@ -497,8 +498,8 @@ if sys.argv[2] == '1':
     while studio.video_worker is not None and time.time() - t < 120:
         pump(2); time.sleep(0.05)
     pump()
-    out['video'] = studio.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='result'",
-                                     (pid,)).fetchone()[0]
+    out['video'] = studio.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video' "
+                                     "AND path LIKE '%.mp4' AND path LIKE '%processed%'", (pid,)).fetchone()[0]
 out['chat'] = chat
 out['messages'] = [list(m) for m in messages]
 print('RESULT' + json.dumps(out, ensure_ascii=False))
