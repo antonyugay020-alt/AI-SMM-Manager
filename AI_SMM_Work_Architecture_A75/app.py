@@ -1326,6 +1326,8 @@ class Studio(QMainWindow):
         self.core = ApplicationRuntime(self.db, ProjectWorkspaceResolver(self.db))
         from assistant_controller import AssistantController
         self.assistant = AssistantController(self)
+        from project_launch import ProjectLauncher
+        self.launcher = ProjectLauncher(self)
         self.core.configure_project_control(ROOT / 'backups')
         # One atomic startup fence for text/model and batch worker attempts.
         # No Qt-local interpretation of which incomplete projects to discard.
@@ -2924,6 +2926,10 @@ class Studio(QMainWindow):
             QMessageBox.warning(self, 'Ошибка создания проекта', str(exc))
             return
         self.refresh_projects(pid)
+        launcher=getattr(self,'launcher',None)
+        if launcher is not None:
+            # Новый проект: сразу предложить стартовый комплект (без запуска до «Выполнить всё»).
+            QTimer.singleShot(300,lambda pid=pid:launcher.offer(pid))
 
     def select_project(self, row):
         if self._switching_project:
@@ -4574,6 +4580,9 @@ class Studio(QMainWindow):
             self.append_chat('Система','Сначала выберите проект.');return
         msg=self.message.toPlainText().strip()
         if not msg:return
+        launcher=getattr(self,'launcher',None)
+        if launcher is not None and not getattr(launcher,'_sending',False) and launcher.intercept(msg):
+            return
         from project_operation_guard import project_operation_busy
         if project_operation_busy(self):
             # Do not clear the composer or insert a message that has not been

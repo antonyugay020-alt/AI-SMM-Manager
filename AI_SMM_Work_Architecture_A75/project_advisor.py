@@ -155,6 +155,11 @@ def urgent_items(db, project_id, *, today: date | None = None) -> list[Advice]:
                               'documents', link.child_id))
     except Exception:
         pass
+    if not ({'strategy', 'plans', 'calendar'} & set(kinds)):
+        # Пустой проект: один пункт «Запустить проект» вместо россыпи пробелов.
+        out.append(Advice('launch', 'yellow', 'Проект ещё не запущен. Сделать стартовый комплект: стратегия, '
+                          'план с блок-схемой, контент-план и задачи на съёмки?', 'launch', ''))
+        return out
     if 'strategy' not in kinds:
         out.append(Advice('gap:strategy', 'yellow', 'В проекте нет стратегии. Собрать её из того, что уже известно?',
                           'ask', 'Подготовь стратегию проекта на основе всего, что известно о проекте.'))

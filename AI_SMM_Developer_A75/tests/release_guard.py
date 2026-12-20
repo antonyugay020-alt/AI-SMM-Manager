@@ -40,7 +40,7 @@ REQUIRED_FILES = REQUIRED_FILES | frozenset({
     'execution_runtime.py', 'execution_time_budget.py', 'hashtags.py', 'kie_client.py',
     'manual_document_projection.py', 'media_commands.py', 'media_ingest_core.py', 'photo_panel.py',
     'photo_tools.py', 'post_media.py', 'project_advisor.py', 'project_control_runtime.py',
-    'project_data_runtime.py', 'project_intake.py', 'project_lifecycle.py', 'project_panel.py',
+    'project_data_runtime.py', 'project_intake.py', 'project_launch.py', 'project_lifecycle.py', 'project_panel.py',
     'project_recovery_service.py', 'project_result_registry.py', 'project_result_retirement.py',
     'project_rules.py', 'project_runtime.py', 'project_text_projection.py', 'project_workspace_runtime.py',
     'publication_package.py', 'publication_panel.py', 'publication_posts.py', 'publication_results.py',

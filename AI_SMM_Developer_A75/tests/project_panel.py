@@ -183,6 +183,10 @@ class ProjectManagement:
                 s.show_section(record[0])
                 if item.payload in s.document_ids:
                     s.document_list.setCurrentRow(s.document_ids.index(item.payload))
+        elif item.action == 'launch':
+            launcher = getattr(s, 'launcher', None)
+            if launcher is not None:
+                launcher.offer(s.current_project, force=True)
         elif item.action == 'ask':
             s.message.setPlainText(item.payload)
             s.send_message()
