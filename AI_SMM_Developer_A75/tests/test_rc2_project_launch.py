@@ -154,7 +154,7 @@ class StateTests(unittest.TestCase):
 
     def test_cost_line(self):
         self.assertIn('$', L.estimate_text(self.db, 'p1', 4, environ={'ANTHROPIC_API_KEY': 'k'}))
-        self.assertIn('Локальная', L.estimate_text(self.db, 'p1', 4, environ={}))
+        self.assertIn('локальной модели', L.estimate_text(self.db, 'p1', 4, environ={}))
 
     def test_advisor_offers_launch_for_an_empty_project(self):
         adv.install(self.db) if hasattr(adv, 'install') else None

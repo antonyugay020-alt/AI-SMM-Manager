@@ -935,6 +935,20 @@ def _call_editor_once(request: str, strategy: str, calendar: str, *, endpoint: s
 
 EDITOR_REQUEST_CHARACTER_BUDGET = 6000
 EDITOR_CHARACTER_BUDGET = 17000
+# Cloud reviewers (Claude, решение Q11) read a 1M-token context; the 17k
+# window above was sized for local 16k-context models and split long Claude
+# strategies into fragments that no window could cover whole.
+CLOUD_EDITOR_CHARACTER_BUDGET = 150000
+
+
+def editor_character_budget(model):
+    """Review window size for the reviewer actually used."""
+    try:
+        from text_providers import parse_cloud_model
+        cloud = parse_cloud_model(str(model or '')) is not None
+    except Exception:
+        cloud = False
+    return CLOUD_EDITOR_CHARACTER_BUDGET if cloud else EDITOR_CHARACTER_BUDGET
 MAX_EDITOR_WINDOWS = 32
 
 
@@ -955,7 +969,7 @@ def validate_editor_request(request):
             str(EDITOR_REQUEST_CHARACTER_BUDGET)+' символов)')
 
 
-def _typed_editor_windows(request,strategy,calendar,*,allow_partial=False):
+def _typed_editor_windows(request,strategy,calendar,*,allow_partial=False,budget=None):
     validate_editor_request(request)
     if (not allow_partial and isinstance(strategy,str) and isinstance(calendar,str)
             and not (strategy.strip() and calendar.strip())):
@@ -966,7 +980,8 @@ def _typed_editor_windows(request,strategy,calendar,*,allow_partial=False):
             or not allow_partial and not (strategy.strip() and calendar.strip())):
         raise EditorialContextError('Недопустимое исходное задание или комплект документов редактора')
     segments=_inventory_segments(strategy,calendar)
-    available=EDITOR_CHARACTER_BUDGET-len(request)
+    budget=budget or EDITOR_CHARACTER_BUDGET
+    available=budget-len(request)
     def cost(rows):
         # Use the actual compact field rendering; full table headers remain
         # host-side metadata and are not repeated for every sentence.
@@ -1023,7 +1038,7 @@ def _typed_editor_windows(request,strategy,calendar,*,allow_partial=False):
     if any(row['criterion']=='portfolio_distinction' for row in contract.checks.values()):
         summary=[row for row in segments if row['document']=='strategy'
                  or row.get('field_type') in ('caption','topic','goal')]
-        if cost(summary)+len(request)>40000:
+        if cost(summary)+len(request)>max(40000,budget):
             raise EditorialContextError('Полный набор для смыслового сравнения превышает контекст; '
                              'неполное сравнение не выдаётся за PASS')
         windows.append(EditorialWindow(tuple(summary),portfolio=True))
@@ -1233,7 +1248,8 @@ def call_strategy_editor(request, strategy, *, endpoint=ENDPOINT, evidence_conte
     if not isinstance(request, str) or not request.strip() or len(request)>EDITOR_REQUEST_CHARACTER_BUDGET:
         raise ValueError('Недопустимый запрос для проверки стратегии')
     native=_call_editor_once is _DEFAULT_CALL_EDITOR_ONCE
-    windows=(_typed_editor_windows(request,strategy,'',allow_partial=True) if native else
+    windows=(_typed_editor_windows(request,strategy,'',allow_partial=True,
+                                   budget=editor_character_budget(model)) if native else
              _split_document(strategy, EDITOR_CHARACTER_BUDGET-len(request)))
     if len(windows)>MAX_EDITOR_WINDOWS:
         raise ValueError('Слишком много окон проверки стратегии')
@@ -1323,7 +1339,8 @@ def call_editor(request: str, strategy: str, calendar: str, *, endpoint: str = E
     malformed or contradictory opinion blocks acceptance of the whole set.
     """
     native=editor_call is None and _call_editor_once is _DEFAULT_CALL_EDITOR_ONCE
-    windows=(_typed_editor_windows(request,strategy,calendar,allow_partial=allow_partial)
+    windows=(_typed_editor_windows(request,strategy,calendar,allow_partial=allow_partial,
+                                   budget=editor_character_budget(model))
              if native else _review_windows(request,strategy,calendar,allow_partial=allow_partial))
     review_scope=('strategy_only' if strategy.strip() and not calendar.strip() else
                   'calendar_only' if calendar.strip() and not strategy.strip() else 'complete')

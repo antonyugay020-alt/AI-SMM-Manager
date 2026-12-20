@@ -1725,6 +1725,9 @@ class Studio(QMainWindow):
         self.ai_status = QLabel('Готов')
         header.addStretch()
         header.addWidget(self.ai_status)
+        from ai_mode_panel import make_button as make_ai_mode_button
+        self.ai_mode=make_ai_mode_button(self)
+        header.addWidget(self.ai_mode)
         self.report_button=QPushButton('Собрать отчёт')
         self.report_button.setToolTip('Один ZIP: задания, контент, проверки, ошибки и логи выбранного проекта')
         self.report_button.clicked.connect(self.export_support_report)
@@ -3019,6 +3022,8 @@ class Studio(QMainWindow):
         QTimer.singleShot(0,self.offer_resume_batch)
         management=getattr(self,'management',None)
         if management is not None:QTimer.singleShot(0,management.project_opened)
+        mode=getattr(self,'ai_mode',None)
+        if mode is not None:mode.refresh()
         # Opening a project does not implicitly place all its files in the working area.
 
     def drag_project_asset(self, supported_actions):
@@ -3297,6 +3302,8 @@ class Studio(QMainWindow):
     def show_api_keys(self):
         from api_keys_panel import ApiKeysDialog
         ApiKeysDialog(self).exec()
+        mode=getattr(self,'ai_mode',None)
+        if mode is not None:mode.refresh()
 
     def check_gpu(self):
         """Show a current snapshot, including free VRAM, not just nominal GPU size."""

@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.0-rc2 (after stage 11): project launch — one command or a new project offers the starter set (strategy, launch plan with flowchart, weekly content plan, shooting tasks with storyboard) and runs it step by step through the chat path after confirmation (Q28). Stage 11: release candidate 1.0-rc1 (superseded). version_info.APP_VERSION=1.0-rc1 (superseded); release_guard.RELEASE_CHECKS follow the 1.0 criterion (regression_linux_windows, graph_links and the ten owner checklist items); every production module of the plan is required in the package; .github/workflows/release.yml builds the ZIP from a tag v<version> after the full regression and publishes it as a GitHub pre-release with SHA256SUMS.txt and CHECKLIST_1.0_RU.md; final 1.0 needs the release profile with the owner results"
+    "name": "Release candidate 1.0-rc3: owner rc2 run fixed — AI mode button in the chat header (Claude / local, keys, per-project consent); cloud reviewers get a 150k-character editorial window (the 17k local window rejected long Claude strategies); a project launch step whose execution died stops the launch. rc2 (after stage 11): project launch — one command or a new project offers the starter set (strategy, launch plan with flowchart, weekly content plan, shooting tasks with storyboard) and runs it step by step through the chat path after confirmation (Q28). Stage 11: release candidate 1.0-rc1 (superseded). version_info.APP_VERSION=1.0-rc1 (superseded); release_guard.RELEASE_CHECKS follow the 1.0 criterion (regression_linux_windows, graph_links and the ten owner checklist items); every production module of the plan is required in the package; .github/workflows/release.yml builds the ZIP from a tag v<version> after the full regression and publishes it as a GitHub pre-release with SHA256SUMS.txt and CHECKLIST_1.0_RU.md; final 1.0 needs the release profile with the owner results"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -38,7 +38,8 @@
     "Intake: links are studied by web search only with a Claude key and cloud consent; otherwise they are listed in the report",
     "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows",
     "Release 1.0: waits for the owner checklist (CHECKLIST_1.0_RU.md) on Windows/RTX 2080 SUPER for the same source fingerprint as the candidate",
-    "Project launch (Q28) is verified with a fake model and with a real window whose model is unreachable (stop-and-save path); the full live run happens on the owner PC"
+    "Project launch (Q28) is verified with a fake model and with a real window whose model is unreachable (stop-and-save path); the full live run happens on the owner PC",
+    "rc2 owner run (2026-12-20): without a saved Claude key the local qwen3:8b had no second-family reviewer; with Claude the strategy review rejected the long document (fixed in rc3); live rc3 run pending"
   ],
   "graph_links": {
     "checked": "2026-12-20",
