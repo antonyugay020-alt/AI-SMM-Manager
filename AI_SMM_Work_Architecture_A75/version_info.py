@@ -1,4 +1,5 @@
-"""Visible identity of the non-release recovery worktree."""
-APP_VERSION = "75.114-final-test-20261102"
-STAGE_NUMBER = 75
-BUILD_LABEL = f"Stage {STAGE_NUMBER} · v{APP_VERSION} · NOT RELEASE"
+"""Visible identity of the build (decision Q13: 1.0-rcN candidates, then 1.0)."""
+APP_VERSION = "1.0-rc1"
+STAGE_NUMBER = 11          # stage of the December 2026 plan that produced this build
+RELEASE_STATUS = "NOT RELEASE"
+BUILD_LABEL = f"v{APP_VERSION} · кандидат на выпуск · {RELEASE_STATUS}"

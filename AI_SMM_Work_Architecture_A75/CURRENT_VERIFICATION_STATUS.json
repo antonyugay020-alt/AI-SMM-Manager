@@ -1,12 +1,12 @@
 {
-  "status": "IN_DEVELOPMENT",
+  "status": "RELEASE_CANDIDATE",
   "target": "1.0",
-  "updated": "2026-12-19",
+  "updated": "2026-12-20",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
-    "current": 10,
+    "current": 11,
     "total": 11,
-    "name": "Stage 10: project management. «Принять проект» reads folders and files (Word, PDF, Excel, CSV, PowerPoint, text, RTF), photos and video, an Instagram archive, links and the owner story; sorts documents into sections (keywords, refined by the model when allowed), finds duplicates by content, shows the layout for confirmation, creates documents, copies media, writes the archive history and an intake report with gaps and a plan; originals are never changed. «Что дальше» on the home page shows up to 5 items (publications today/tomorrow without media, missed posts, figures to enter, stale linked documents, missing strategy or plan, no Stories) with [Сделать] [Позже] [Не напоминать]; content advice from the model once a day with cloud consent or on «Обновить советы»; a short «Сегодня важно» briefing when a project opens; urgent items as Windows tray notifications, checked every 30 minutes, once a day each"
+    "name": "Stage 11: release candidate 1.0-rc1. version_info.APP_VERSION=1.0-rc1; release_guard.RELEASE_CHECKS follow the 1.0 criterion (regression_linux_windows, graph_links and the ten owner checklist items); every production module of the plan is required in the package; .github/workflows/release.yml builds the ZIP from a tag v<version> after the full regression and publishes it as a GitHub pre-release with SHA256SUMS.txt and CHECKLIST_1.0_RU.md; final 1.0 needs the release profile with the owner results"
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -36,6 +36,15 @@
     "Publications: reminders to enter figures are shown in the «Посты и пакет» tab and in «Что дальше»; urgent publications also come as Windows tray notifications",
     "Intake: PDF text is read with pypdf; scanned PDFs without a text layer give no text and are listed as not read; .doc and .xls (old binary formats) are not read",
     "Intake: links are studied by web search only with a Claude key and cloud consent; otherwise they are listed in the report",
-    "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows"
-  ]
+    "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows",
+    "Release 1.0: waits for the owner checklist (CHECKLIST_1.0_RU.md) on Windows/RTX 2080 SUPER for the same source fingerprint as the candidate"
+  ],
+  "graph_links": {
+    "checked": "2026-12-20",
+    "graphify_cycles": "none",
+    "import_reachability": "143 of 159 modules are imported from app.py; the rest are subprocess scripts (model_download, modern_local_editor), Windows acceptance tools and test fixtures",
+    "notes": [
+      "project_knowledge.py is not imported anywhere (pre-existing); the project description reaches the model through dialogue_runtime and agent_runtime instead"
+    ]
+  }
 }

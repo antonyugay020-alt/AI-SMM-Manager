@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Reused by release.yml: a build is published only after this regression is green.
+  workflow_call:
 
 permissions:
   contents: read

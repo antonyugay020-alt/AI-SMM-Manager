@@ -16,7 +16,7 @@ from PIL import Image, ImageEnhance, ImageOps, ImageStat
 
 # Detect existing local engines first. No silent downloads, installs or external uploads.
 from agent_runtime import plan_task, available_tools
-from version_info import APP_VERSION, STAGE_NUMBER, BUILD_LABEL
+from version_info import APP_VERSION, BUILD_LABEL
 from hardware_profile import detect_hardware
 from component_manager import inspect_components, ensure_comfyui_running, get_comfy_checkpoints, comfy_path
 
@@ -1391,7 +1391,7 @@ class Studio(QMainWindow):
         sl.setContentsMargins(8, 12, 8, 8)
         sl.setAlignment(Qt.AlignTop)
         sl.addWidget(QLabel('AI SMM MANAGER'))
-        sl.addWidget(QLabel(f'Версия {APP_VERSION} · Stage {STAGE_NUMBER}'))
+        sl.addWidget(QLabel(f'Версия {APP_VERSION}'))
         sl.addWidget(QLabel('ПРОЕКТ'))
         self.projects = QComboBox()
         self.projects.currentIndexChanged.connect(self.select_project)

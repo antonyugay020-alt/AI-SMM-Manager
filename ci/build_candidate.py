@@ -17,7 +17,7 @@ SOURCE=ROOT/'AI_SMM_Work_Architecture_A75'
 FOLDER_NAME='AI_SMM_Work_Architecture_A75'
 
 
-def build(output:Path):
+def build(output:Path,archive_name:str='AI_SMM_CLOUD_CANDIDATE_NEEDS_REAL_TEST.zip'):
     status=verify()
     if status['status']!='PASS':
         raise RuntimeError('source tree is not ready: '+repr(status['errors']))
@@ -25,7 +25,7 @@ def build(output:Path):
     import release_guard
     output=output.resolve()
     output.mkdir(parents=True,exist_ok=True)
-    archive=output/'AI_SMM_CLOUD_CANDIDATE_NEEDS_REAL_TEST.zip'
+    archive=output/archive_name
     extracted=output/'candidate' / FOLDER_NAME
     if extracted.exists():
         raise FileExistsError('clean extracted candidate already exists: '+str(extracted))
@@ -62,9 +62,16 @@ def build(output:Path):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--output',type=Path,default=ROOT/'ci_evidence'/'packaged_candidate')
+    parser.add_argument('--release-name',action='store_true',
+                        help='name the ZIP after version_info: AI_SMM_Manager_<version>_NOT_RELEASE.zip')
     a=parser.parse_args()
     try:
-        print(json.dumps(build(a.output),indent=2))
+        name='AI_SMM_CLOUD_CANDIDATE_NEEDS_REAL_TEST.zip'
+        if a.release_name:
+            sys.path.insert(0,str(SOURCE))
+            from version_info import APP_VERSION
+            name=f'AI_SMM_Manager_{APP_VERSION}_NOT_RELEASE.zip'
+        print(json.dumps(build(a.output,name),indent=2))
         return 0
     except (OSError,ValueError,RuntimeError,zipfile.BadZipFile) as exc:
         print('BLOCKED:',str(exc),file=sys.stderr)

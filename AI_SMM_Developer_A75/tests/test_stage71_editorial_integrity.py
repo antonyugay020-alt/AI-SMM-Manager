@@ -76,8 +76,9 @@ class EditorialIntegrityTests(unittest.TestCase):
         self.assertIn('Секреты ухода за материалом',captures[0][1]['other_approved_topics'])
 
     def test_central_version(self):
-        self.assertTrue(APP_VERSION.startswith(f'{STAGE_NUMBER}.'))
-        self.assertIn(f'Stage {STAGE_NUMBER} · v{APP_VERSION}',BUILD_LABEL)
+        self.assertRegex(APP_VERSION, r'^1\.0(-(rc|preview-)\d+)?$')
+        self.assertIn(f'v{APP_VERSION}',BUILD_LABEL)
+        self.assertGreaterEqual(STAGE_NUMBER,1)
         source=Path(__file__).parent
         if not (source/'app.py').is_file():source=source.parent
         self.assertIn('BUILD_LABEL', (source/'app.py').read_text(encoding='utf-8'))

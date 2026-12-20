@@ -67,8 +67,19 @@ python release_guard.py verify <архив.zip>
 python release_guard.py verify-tree <распакованная_папка>
 ```
 
-Перечень проверок в `release_guard.RELEASE_CHECKS` будет приведён к чек-листу выше на
-этапе 11 (выпуск 1.0-rc1).
+Перечень проверок в `release_guard.RELEASE_CHECKS` соответствует критерию выше:
+`regression_linux_windows`, `graph_links` и десять пунктов чек-листа владельца
+(`owner_project_brief` … `owner_project_intake`). Чек-лист с инструкциями —
+`CHECKLIST_1.0_RU.md`, он прикладывается к каждому кандидату в GitHub Releases.
+
+## Публикация кандидата
+
+Сборку выполняет `.github/workflows/release.yml` по тегу `v<версия>` (например,
+`v1.0-rc1`): тег должен совпадать с `version_info.APP_VERSION`, сначала проходит полная
+регрессия (`ci.yml`), затем `ci/build_candidate.py --release-name` собирает, проверяет и
+распаковывает ZIP, и он публикуется как pre-release вместе с `SHA256SUMS.txt` и
+чек-листом. Финальную 1.0 этот workflow не собирает: для неё нужен профиль `release` с
+результатами чек-листа.
 
 ## Инварианты архитектуры
 

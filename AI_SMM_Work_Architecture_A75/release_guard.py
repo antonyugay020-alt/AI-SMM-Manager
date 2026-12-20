@@ -30,19 +30,41 @@ ROOT_RE = re.compile(r'^[A-Za-z0-9_\-]+$')
 # Every shipped production module is mandatory, including lazy worker imports.
 REQUIRED_FILES = frozenset({'artifact_staging.py','completion_ledger.py','file_effect_outbox.py','dialogue_runtime.py','dialogue_execution.py','task_semantics.py','voice_input.py','diagnostic_report.py', 'CHECK_REVIEWERS.cmd', 'review_qualification.py', 'review_arbitration.py', 'AGENTS.md', 'artifact_revision.py', 'evidence_provenance.py', 'live_gui_workflow_acceptance.py', 'random_acceptance_tasks.py', 'real_workflow_acceptance.py', 'requirement_grounding.py', 'windows_acceptance.py', 'model_protocol.py', 'artifact_review.py', 'workflow_recovery.py', 'evidence_segments.py', 'claim_interpretation.py', 'text_workflow.py', 'text_task_contract.py', 'model_roles.py', 'acceptance_policy.py', 'project_knowledge.py', 'text_providers.py', 'factual_claim_audit.py', 'stage60_quality.py', 'editorial_integrity.py', 'task_artifacts.py', 'deliverable_contract.py', 'russian_quantity.py', 'stage57_core.py', 'component_manager.py', 'agent_runtime.py', 'PROJECT_VISION.md', 'editorial_evidence_matrix.py', 'editorial_claim_policy.py', 'semantic_brief.py', 'platform_registry.py', 'app.py', 'independent_acceptance_editor.py', 'semantic_editor.py', 'editorial_guard.py', 'task_routing.py', 'compound_retry.py', 'production_pipeline.py', 'document_recovery.py', 'task_context.py', 'durable_json.py', 'content_quality_engine.py', 'release_guard.py', 'calendar_planner.py', 'reference_policy.py', 'candidate_identity.py', 'task_orchestration.py', 'strategy_recovery.py', 'publication_writer.py', 'publication_schema.py', 'modern_local_editor.py', 'professional_content.py', 'completion_gate.py', 'project_control.py', 'version_info.py', 'independent_quality_gate.py', 'diagnostic_monitor.py', 'compound_tasks.py', 'publication_schedule.py', 'strategy_integrity.py', 'content_requirements.py', 'hardware_profile.py', 'plan_governance.py', 'requirements.txt', 'evidence_context.py', 'assertion_scope.py', 'claim_support.py', 'model_download.py', 'ollama_resilience.py', 'generic_text_review.py', 'quality_review_model_pool.json', 'project_deletion.py', 'cloud_credentials.py', 'task_registry.py', 'question_registry.py', 'project_operation_guard.py', 'project_file_boundary.py', 'reviewer_outcomes.py', 'qt_worker_lifecycle.py', 'provider_errors.py', 'task_checkpoint.py', 'media_result_ownership.py', 'task_intake.py', 'workflow_authority.py', 'execution_environment.py'})
 
+# Modules of the December 2026 plan (stages 2-10) and the runtime they wire into.
+REQUIRED_FILES = REQUIRED_FILES | frozenset({
+    'api_keys_panel.py', 'application_bootstrap.py', 'application_core.py', 'assistant_cloud.py',
+    'assistant_controller.py', 'assistant_research.py', 'assistant_tasks.py', 'assistant_ui.py',
+    'batch_runtime.py', 'central_dialogue_transport.py', 'conversation_runtime.py',
+    'delivery_report_store.py', 'dialogue_task_links.py', 'document_links.py', 'document_links_ui.py',
+    'document_model.py', 'document_sync.py', 'document_views.py', 'execution_coordinator.py',
+    'execution_runtime.py', 'execution_time_budget.py', 'hashtags.py', 'kie_client.py',
+    'manual_document_projection.py', 'media_commands.py', 'media_ingest_core.py', 'photo_panel.py',
+    'photo_tools.py', 'post_media.py', 'project_advisor.py', 'project_control_runtime.py',
+    'project_data_runtime.py', 'project_intake.py', 'project_lifecycle.py', 'project_panel.py',
+    'project_recovery_service.py', 'project_result_registry.py', 'project_result_retirement.py',
+    'project_rules.py', 'project_runtime.py', 'project_text_projection.py', 'project_workspace_runtime.py',
+    'publication_package.py', 'publication_panel.py', 'publication_posts.py', 'publication_results.py',
+    'publication_runtime.py', 'result_application.py', 'result_publication_runtime.py',
+    'sqlite_transaction_core.py', 'task_extraction.py', 'task_lifecycle.py', 'task_outcome_runtime.py',
+    'task_provenance.py', 'usage_ledger.py', 'video_edit_worker.py', 'video_extras.py', 'video_tools.py',
+    'voice_engine.py', 'voice_ui.py',
+})
+
+# Release criterion of RELEASE_POLICY.md (decisions Q1, Q9): green regression,
+# Graphify link check and the owner checklist on the target PC, one item each.
 RELEASE_CHECKS = (
-    'architecture_review',
-    'regression_suite',
-    'windows_gui',
-    'ollama_live',
-    'full_gui_workflow',
-    'projects_isolation',
-    'checkpoint_resume',
-    'persistence_restart',
-    'reference_safety',
-    'media_operations',
-    'independent_content_quality',
-    'migration_safety',
+    'regression_linux_windows',
+    'graph_links',
+    'owner_project_brief',
+    'owner_strategy',
+    'owner_plan_diagram',
+    'owner_content_plan',
+    'owner_media',
+    'owner_post_media',
+    'owner_package',
+    'owner_restart',
+    'owner_voice_and_text',
+    'owner_project_intake',
 )
 # User files, virtual environments, and developer-machine secrets must never be shipped.
 SKIP_DIRS = frozenset({'.venv', '__pycache__', '.git', '.pytest_cache', '.mypy_cache', 'VALIDATION_RESULTS'})
