@@ -42,6 +42,9 @@ class AssistantController:
             from assistant_ui import ask_cloud_consent
             name = studio.db.execute('SELECT name FROM projects WHERE id=?', (project_id,)).fetchone()
             set_cloud_consent(studio.db, project_id, ask_cloud_consent(studio, name[0] if name else project_id))
+            mode = getattr(studio, 'ai_mode', None)
+            if mode is not None:
+                mode.refresh()
         models = assistant_models(studio.db, project_id)
         models['rules'] = self.rules_for(project_id)
         return models

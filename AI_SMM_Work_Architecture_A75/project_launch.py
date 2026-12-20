@@ -133,17 +133,20 @@ def turn_state(db, project_id, turn_id):
 
 
 def estimate_text(db, project_id, count, environ=None):
-    """A short cost line for the launch card."""
+    """A short cost line for the launch card (with a warning for the local mode)."""
     try:
-        from assistant_cloud import AUTHOR_MODEL, anthropic_key_present
+        from ai_mode_panel import current_mode, local_warning
+        from assistant_cloud import AUTHOR_MODEL
         from usage_ledger import estimate_prompt_cost
+        mode = current_mode(db, project_id, environ)
     except Exception:
         return ''
-    if anthropic_key_present(environ):
-        # Автор + до двух кругов проверки: грубая оценка «сверху».
-        per_step = estimate_prompt_cost('anthropic', AUTHOR_MODEL.split('/', 1)[1], 12000, 6000) * 2
-        return f'Оценка стоимости Claude: около ${per_step * count:.2f} за {count} док.'
-    return 'Локальная модель: бесплатно, но каждый документ может занять 5–15 минут.'
+    if mode.local:
+        return local_warning(mode)
+    # Автор + до двух кругов проверки: грубая оценка «сверху».
+    per_step = estimate_prompt_cost('anthropic', AUTHOR_MODEL.split('/', 1)[1], 12000, 6000) * 2
+    note = ' Программа спросит разрешение на отправку данных проекта.' if mode.code == 'pending' else ''
+    return f'Оценка стоимости Claude: около ${per_step * count:.2f} за {count} док.' + note
 
 
 # --- Qt: карточка и очередь шагов -------------------------------------------------
@@ -211,6 +214,7 @@ class ProjectLauncher:
     """Runs the launch steps one by one through the ordinary chat path."""
 
     POLL_MS = 1500
+    IDLE_POLLS = 4  # шаг «в работе», но в окне ничего не выполняется ≈ 6 с: исполнение оборвалось
 
     def __init__(self, studio):
         self.studio = studio
@@ -221,6 +225,7 @@ class ProjectLauncher:
         self.before = {}
         self.waiting = False  # ассистент задал уточняющий вопрос; ждём документ
         self.done = []
+        self.idle = 0
         self.timer = None
         self._offered = set()
 
@@ -242,6 +247,12 @@ class ProjectLauncher:
             studio.message.clear()
             self.stop('Запуск проекта остановлен по вашей просьбе. Оставшиеся шаги сохранены в «Задачи».',
                       save_rest=True)
+            return True
+        if self.active and is_launch_request(message):
+            studio.append_chat('Вы', message)
+            studio.message.clear()
+            studio.append_chat('Система', f'Запуск проекта уже идёт: шаг {self.index + 1} из {len(self.steps)} '
+                               f'«{self.steps[self.index].title}». Прервать: «останови запуск».')
             return True
         if self.active or not getattr(studio, 'current_project', None) or not is_launch_request(message):
             return False
@@ -318,6 +329,7 @@ class ProjectLauncher:
             return False  # повторим на следующем тике
         step = self.steps[self.index]
         self.before = documents_of(studio.db, self.project_id, step.kind)
+        self.idle = 0
         draft = studio.message.toPlainText()
         studio.append_chat('Система', f'🚀 Шаг {self.index + 1} из {len(self.steps)}: {step.title}.')
         previous = getattr(studio, 'task_dialogue_turn_id', None)
@@ -358,7 +370,12 @@ class ProjectLauncher:
             return
         state = turn_state(studio.db, self.project_id, self.turn_id)
         if state in ('received', 'resolving'):
-            return
+            # Окно свободно, а поручение так и не закрыто: исполнение завершилось ошибкой.
+            self.idle += 1
+            if self.idle < self.IDLE_POLLS:
+                return
+            state = 'failed'
+        self.idle = 0
         if state == 'failed':
             self.stop(f'Шаг «{step.title}» не выполнен. Запуск остановлен, этот и оставшиеся шаги '
                       'сохранены в «Задачи» — их можно отправить в чат позже.', save_rest=True)
