@@ -57,6 +57,21 @@ def _unique_name(name: str, taken: set) -> str:
     return candidate
 
 
+def _long(path) -> Path:
+    """On Windows a deep project folder plus post folders can pass the
+    260-character path limit (owner run 21.12.2026: WinError 3). The
+    extended-length prefix lifts it; elsewhere the path is unchanged."""
+    path = Path(path)
+    if os.name != 'nt':
+        return path
+    text = str(path.resolve())
+    if text.startswith('\\\\?\\'):
+        return Path(text)
+    if text.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + text[2:])
+    return Path('\\\\?\\' + text)
+
+
 def build(project_root, posts, link_map, *, project_name='', plan_title='', published=None,
           now: datetime | None = None) -> dict:
     """Write the package and return its receipt.
@@ -68,33 +83,33 @@ def build(project_root, posts, link_map, *, project_name='', plan_title='', publ
     if not posts:
         raise ValueError('В контент-плане нет постов для пакета')
     now = now or datetime.now()
-    root = Path(project_root) / PACKAGE_FOLDER
-    root.mkdir(parents=True, exist_ok=True)
+    root = Path(project_root).resolve() / PACKAGE_FOLDER
+    _long(root).mkdir(parents=True, exist_ok=True)
     stamp = now.strftime('%Y-%m-%d_%H-%M-%S')
     label = safe_part(plan_title, 20)
     final = root / _unique_name(stamp + ('_' + label if label else ''),
-                                {p.name.casefold() for p in root.iterdir()})
+                                {p.name.casefold() for p in _long(root).iterdir()})
     temp = root / ('.' + final.name + '.partial')
-    if temp.exists():
-        shutil.rmtree(temp)
-    temp.mkdir()
+    if _long(temp).exists():
+        shutil.rmtree(_long(temp))
+    _long(temp).mkdir()
     published = published or {}
     entries, taken = [], set()
     try:
         for post in posts:
             folder_name = _unique_name(post_folder_name(post), taken)
             folder = temp / folder_name
-            folder.mkdir()
+            _long(folder).mkdir()
             media, missing = [], []
             for n, source in enumerate(link_map.get(post.key, []), 1):
                 src = Path(source)
-                if not src.is_file():
+                if not _long(src).is_file():
                     missing.append(src.name)
                     continue
                 name = f'{n:02d}_{safe_part(src.stem, 32) or "media"}{src.suffix.casefold()}'
-                shutil.copy2(src, folder / name)
+                shutil.copy2(_long(src), _long(folder / name))
                 media.append(name)
-            (folder / 'caption.txt').write_text(caption_text(post), encoding='utf-8')
+            _long(folder / 'caption.txt').write_text(caption_text(post), encoding='utf-8')
             entries.append({'key': post.key, 'folder': folder_name, 'day': post.day.isoformat() if post.day else '',
                             'slot': post.slot, 'format': short_format(post.format), 'topic': post.topic,
                             'caption': post.caption, 'cta': post.cta, 'hashtags': unique(post.hashtags),
@@ -102,11 +117,11 @@ def build(project_root, posts, link_map, *, project_name='', plan_title='', publ
                             'published': published.get(post.key, '')})
         manifest = {'project': project_name, 'plan': plan_title, 'built_at': now.isoformat(timespec='seconds'),
                     'posts': entries}
-        (temp / 'package.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-        (temp / 'index.html').write_text(render_index(manifest), encoding='utf-8')
-        os.replace(temp, final)
+        _long(temp / 'package.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+        _long(temp / 'index.html').write_text(render_index(manifest), encoding='utf-8')
+        os.replace(_long(temp), _long(final))
     except BaseException:
-        shutil.rmtree(temp, ignore_errors=True)
+        shutil.rmtree(_long(temp), ignore_errors=True)
         raise
     without = [e for e in entries if not e['media']]
     return {'folder': str(final), 'index': str(final / 'index.html'), 'posts': len(entries),

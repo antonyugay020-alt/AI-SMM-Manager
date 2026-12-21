@@ -2814,7 +2814,9 @@ class Studio(QMainWindow):
             self.statusBar().showMessage('Документ не найден',10000)
             return False
         kind=kind_override if kind_override is not None else previous[0]
-        title=title_override if title_override is not None else self.document_title.text().strip()
+        if title_override is not None:title=title_override
+        elif doc_id==self.active_document_id:title=self.document_title.text().strip()
+        else:title=previous[1]  # another document keeps its own title
         content=content_override if content_override is not None else self.document_editor.toPlainText()
         if kind not in ('strategy','plans','calendar','tasks','analytics') or not title:
             self.statusBar().showMessage('Проверьте тип и название документа',10000)
@@ -2836,6 +2838,18 @@ class Studio(QMainWindow):
             self.statusBar().showMessage('Редакция сохранена в SQLite; экспорт ожидает восстановления',15000)
             return False
         self.statusBar().showMessage('Редакция и проверенные PDF/TXT сохранены',7000)
+        if doc_id==self.active_document_id and (content_override is not None or title_override):
+            # The editor must show what was saved: otherwise leaving the
+            # document saves its stale text over this edition (rc8).
+            self._loading_document=True
+            try:
+                title_box,editor=self.document_title,self.document_editor
+                if title_override and hasattr(title_box,'setText'):title_box.setText(title)
+                if (content_override is not None and hasattr(editor,'setPlainText')
+                        and editor.toPlainText()!=content):
+                    editor.setPlainText(content)
+            finally:
+                self._loading_document=False
         return True
 
     def export_active_document(self, silent=False):

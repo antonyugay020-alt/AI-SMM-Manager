@@ -110,6 +110,18 @@ def slot_date(slot: str, start: date | None) -> date | None:
     return monday + timedelta(weeks=week - 1, days=day)
 
 
+_DAY_N = re.compile(r'^\s*(?:день|day)\s*(\d{1,2})\b', re.I)
+
+
+def relative_day(slot: str, day_one: date | None) -> date | None:
+    """«День 3» of a plan whose day 1 is ``day_one`` (owner run 21.12.2026:
+    «День 1 (завтра)»)."""
+    m = _DAY_N.match(str(slot or ''))
+    if not m or day_one is None or not 1 <= int(m[1]) <= 62:
+        return None
+    return day_one + timedelta(days=int(m[1]) - 1)
+
+
 def is_week_slot(slot: str) -> bool:
     return bool(_SLOT.match(str(slot or '')) or _SLOT_WEEK_WORD.search(str(slot or '')))
 
@@ -123,7 +135,8 @@ def default_start(created_at: str | None) -> date:
     return base + timedelta(days=7 - base.weekday())
 
 
-def read_posts(document_id: str, text: str, *, start: date | None = None) -> list[PlanPost]:
+def read_posts(document_id: str, text: str, *, start: date | None = None,
+               day_one: date | None = None) -> list[PlanPost]:
     table = plan_table(text)
     if table is None:
         return []
@@ -137,10 +150,58 @@ def read_posts(document_id: str, text: str, *, start: date | None = None) -> lis
         norm = re.sub(r'\s+', ' ', slot).casefold() or f'строка{index + 1}'
         seen[norm] = seen.get(norm, 0) + 1
         key = f'{document_id}:{norm}#{seen[norm]}'
-        day = dm.parse_date(slot) if not is_week_slot(slot) else slot_date(slot, start)
+        if is_week_slot(slot):
+            day = slot_date(slot, start)
+        else:
+            day = dm.parse_date(slot) or relative_day(slot, day_one or start)
         posts.append(PlanPost(key, document_id, index, slot, day, cell('format'), topic,
                               _plain(cell('caption')), _plain(cell('cta')), ht.parse_tags(cell('hashtags'))))
+    _fill_from_details(posts, text)
     return posts
+
+
+_BLOCK = re.compile(r'^\s*(\d{1,2})[.)]\s+\S', re.M)
+_LABELS = {'caption': r'подпись|текст поста|caption',
+           'cta': r'cta|призыв(?:\s+к\s+действию)?',
+           'hashtags': r'х[эе]штеги|hashtags'}
+_LABEL_LINE = re.compile(r'^\s*[*_]*\s*(' + '|'.join(_LABELS.values()) + r')\s*[*_]*\s*[:—-]\s*', re.I | re.M)
+
+
+def _fill_from_details(posts, text):
+    """A plan may keep only day/format/topic in its table and write each
+    post below as a numbered block «1. … Подпись: … CTA: … Хэштеги: …»
+    (owner run 21.12.2026). Empty cells take the text of block N for row N."""
+    starts = [(int(m[1]), m.start()) for m in _BLOCK.finditer(text)]
+    if not starts:
+        return
+    blocks = {}
+    for i, (number, at) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else len(text)
+        blocks.setdefault(number, text[at:end])
+    for post in posts:
+        block = blocks.get(post.row + 1)
+        if not block:
+            continue
+        found = _labelled(block)
+        if not post.caption and found.get('caption'):
+            post.caption = found['caption']
+        if not post.cta and found.get('cta'):
+            post.cta = found['cta']
+        if not post.hashtags and found.get('hashtags'):
+            post.hashtags = ht.parse_tags(found['hashtags'])
+
+
+def _labelled(block):
+    marks = list(_LABEL_LINE.finditer(block))
+    out = {}
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(block)
+        value = block[m.end():end].strip().strip('«»"').strip()
+        label = m[1].casefold()
+        for name, pattern in _LABELS.items():
+            if re.fullmatch(pattern, label, re.I):
+                out.setdefault(name, value)
+    return out
 
 
 def _plain(text: str) -> str:
@@ -209,7 +270,27 @@ def plan_posts(db, project_id, document_id) -> list[PlanPost]:
                      "AND kind='calendar'", (project_id, document_id)).fetchone()
     if row is None:
         return []
-    return read_posts(document_id, row[0], start=plan_start(db, project_id, document_id, row[1]))
+    return read_posts(document_id, row[0], start=plan_start(db, project_id, document_id, row[1]),
+                      day_one=_chosen_start(db, project_id, document_id) or _next_day(row[1]))
+
+
+def _chosen_start(db, project_id, document_id):
+    _ensure(db)
+    row = db.execute('SELECT start_date FROM content_plan_starts WHERE project_id=? AND document_id=?',
+                     (project_id, document_id)).fetchone()
+    try:
+        return date.fromisoformat(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+def _next_day(created_at) -> date:
+    """«День 1» of a generated plan is the day after it was written."""
+    try:
+        base = datetime.fromisoformat(str(created_at)).date()
+    except (TypeError, ValueError):
+        base = date.today()
+    return base + timedelta(days=1)
 
 
 def content_plans(db, project_id) -> list[tuple]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from provider_errors import ProviderHTTPError
@@ -300,6 +301,29 @@ def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
     return content.strip(), usage if isinstance(usage, dict) else {}
 
 
+KIE_OUTAGE_STATUSES = (429, 500, 502, 503, 504, 529)
+KIE_OUTAGE_PAUSE = 20.0
+
+
+def _kie_outage_fallback(provider, route, exc, environ):
+    """Claude through Kie failed on the provider side (owner run 21.12.2026:
+    HTTP 500 for about three minutes). The direct Anthropic key, when saved,
+    takes the request at once; otherwise Kie gets one more try after a pause.
+    Returns (route, key, pause seconds) or None to keep the error."""
+    if provider != 'anthropic' or route != 'kie':
+        return None
+    if getattr(exc, 'status_code', None) not in KIE_OUTAGE_STATUSES:
+        return None
+    from claude_route import _key
+    direct = _key('anthropic', environ)
+    if direct:
+        from diagnostic_report import record_model_event
+        record_model_event('cloud_route_fallback', provider='anthropic', status=exc.status_code)
+        return 'direct', direct, 0.0
+    kie = _key('kie', environ)
+    return ('kie', kie, KIE_OUTAGE_PAUSE) if kie else None
+
+
 def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
               environ=None):
     parsed = parse_cloud_model(model)
@@ -327,8 +351,18 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
     try:
         # Only Claude has a route; other transports keep the original call shape.
         extra = {'route': route} if provider == 'anthropic' else {}
-        text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
-                                    temperature, response_format=response_format, **extra)
+        try:
+            text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
+                                        temperature, response_format=response_format, **extra)
+        except ProviderHTTPError as exc:
+            fallback = _kie_outage_fallback(provider, route, exc, environ)
+            if fallback is None:
+                raise
+            route, api_key, pause = fallback
+            if pause:
+                time.sleep(pause)
+            text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
+                                        temperature, response_format=response_format, route=route)
     except urllib.error.HTTPError as exc:
         # Keep only non-sensitive structured identifiers; never return provider
         # messages, response bodies, prompts, or authorization material.

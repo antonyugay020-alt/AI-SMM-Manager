@@ -325,7 +325,15 @@ def _trim_from(clause):
     m = re.search(r'(?:обрежь|обрезать|убери|удали|отрежь)\s+(?:первые\s+)?' + _NUM + r'\s*(?:с|сек)', s)
     if m and 'последн' not in s:
         return MediaStep(tool='video_trim', start=_seconds_value(m.group(1)))
+    # «обрежь первую секунду», «убери первые две секунды»
+    m = re.search(r'(?:обрежь|обрезать|убери|удали|отрежь)\s+перв\w*\s+(?:(' + '|'.join(_WORD_NUMBERS)
+                  + r')\s+)?секунд', s)
+    if m and 'последн' not in s:
+        return MediaStep(tool='video_trim', start=float(_WORD_NUMBERS.get(m.group(1) or '', 1)))
     return None
+
+
+_WORD_NUMBERS = {'одну': 1, 'две': 2, 'два': 2, 'три': 3, 'четыре': 4, 'пять': 5}
 
 
 def _video_steps(clause):

@@ -200,6 +200,32 @@ def parse_range(value: str, default_year: int | None = None) -> tuple[date | Non
     return one, one
 
 
+_REL = re.compile(r'(?:^|\b)(дн[иья]|день|недел[яиь]|нед\.?)\s*(\d{1,3})(?:\s*[–—-]\s*(\d{1,3}))?', re.I)
+_REL_AFTER = re.compile(r'(\d{1,3})(?:\s*[–—-]\s*(\d{1,3}))?\s*(?:-?й\s+)?(дн[иья]|день|недел[яиь])', re.I)
+
+
+def parse_relative(value: str, anchor: date | None = None) -> tuple[date | None, date | None]:
+    """«Дни 1–3», «День 5», «Неделя 2», «1–2 недели» counted from day 1 =
+    ``anchor`` (today): launch plans often give relative terms (owner run
+    21.12.2026)."""
+    from datetime import timedelta
+    s = str(value or '').strip()
+    m = _REL.search(s)
+    if m:
+        unit, a, b = m[1], int(m[2]), int(m[3] or m[2])
+    else:
+        m = _REL_AFTER.search(s)
+        if not m:
+            return None, None
+        a, b, unit = int(m[1]), int(m[2] or m[1]), m[3]
+    if not 0 < a <= b <= 400:
+        return None, None
+    anchor = anchor or date.today()
+    if unit.casefold().startswith('нед'):
+        return anchor + timedelta(days=(a - 1) * 7), anchor + timedelta(days=b * 7 - 1)
+    return anchor + timedelta(days=a - 1), anchor + timedelta(days=b - 1)
+
+
 def _safe(y, m, d):
     try:
         return date(y, m, d)
@@ -236,6 +262,9 @@ def gantt(text: str) -> list[Bar]:
                 s = parse_date(table.cell(row, start)) if start is not None else None
                 e = parse_date(table.cell(row, end)) if end is not None else None
                 s, e = s or e, e or s
+            if not (s and e):
+                term = table.cell(row, period if period is not None else (end if end is not None else start))
+                s, e = parse_relative(term)
             if s and e and table.cell(row, name):
                 result.append(Bar(_clean(table.cell(row, name)), min(s, e), max(s, e)))
         if result:
@@ -245,6 +274,8 @@ def gantt(text: str) -> list[Bar]:
         if not m:
             continue
         s, e = parse_range(m[2])
+        if not (s and e):
+            s, e = parse_relative(m[2])
         if s and e:
             result.append(Bar(_clean(m[1]), min(s, e), max(s, e)))
     return result

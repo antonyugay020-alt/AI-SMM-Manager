@@ -1,0 +1,211 @@
+"""rc8: fixes from the owner's rc7 self-test run on the RTX 2080 PC."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+import dialogue_runtime as dr
+import document_model as dm
+import media_commands as mc
+import publication_package as pk
+import publication_posts as pp
+import text_providers as tp
+from provider_errors import ProviderHTTPError
+
+HERE = Path(__file__).resolve().parent
+
+PLAN = """План запуска. Старт — день 1.
+
+| Этап | Срок | Цель |
+|---|---|---|
+| 1. Подготовка профиля | Дни 1–3 | Оформить аккаунт |
+| 2. Контент-банк | Дни 4–7 | Собрать материалы |
+| 3. Запуск | Неделя 2 | Первые публикации |
+"""
+
+CALENDAR = """Контент-план на неделю. День 1 — завтра.
+
+| День | Рубрика | Формат | Тема |
+|---|---|---|---|
+| День 1 (завтра) | Знакомство | Карусель | Кто мы |
+| День 2 | Фармацевт | Reels | Что спросить у фармацевта |
+
+1. День 1 (завтра). Рубрика «Знакомство». Формат: карусель.
+Подпись: «Здравствуйте! Мы — аптека рядом с домом, у нас бесплатная консультация.»
+CTA: «Сохраните пост.»
+Хэштеги: #здоровьерядом #аптеканарайоне
+
+2. День 2. Рубрика «Фармацевт». Формат: Reels.
+Подпись: «Что можно спросить у фармацевта? Как хранить лекарства дома и многое другое.»
+Призыв к действию: «Приходите на консультацию.»
+Хэштеги: #здоровьерядом #фармацевт
+"""
+
+
+class KieOutageTest(unittest.TestCase):
+    def _run(self, keys, outcomes):
+        calls = []
+
+        def fake(provider, model_id, messages, timeout, api_key, temperature, response_format=None, route='direct'):
+            calls.append((route, api_key))
+            result = outcomes[len(calls) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result, {}
+        with mock.patch.object(tp, '_chat_request', fake), \
+                mock.patch('claude_route._key', lambda provider, environ=None: keys.get(provider, '')), \
+                mock.patch.object(tp.time, 'sleep') as sleep:
+            text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}], environ={})
+        return text, calls, sleep
+
+    def test_direct_key_takes_over_at_once(self):
+        text, calls, sleep = self._run({'kie': 'K', 'anthropic': 'A'},
+                                       [ProviderHTTPError('anthropic API', 500), 'готово'])
+        self.assertEqual(text['message']['content'], 'готово')
+        self.assertEqual(calls, [('kie', 'K'), ('direct', 'A')])
+        sleep.assert_not_called()
+
+    def test_kie_only_retries_after_pause(self):
+        text, calls, sleep = self._run({'kie': 'K'}, [ProviderHTTPError('anthropic API', 503), 'ок'])
+        self.assertEqual(calls, [('kie', 'K'), ('kie', 'K')])
+        sleep.assert_called_once_with(tp.KIE_OUTAGE_PAUSE)
+
+    def test_client_errors_are_not_retried(self):
+        with self.assertRaises(ProviderHTTPError):
+            self._run({'kie': 'K', 'anthropic': 'A'}, [ProviderHTTPError('anthropic API', 401)])
+
+
+class VideoPlanTest(unittest.TestCase):
+    REQUEST = 'Сделай это видео 9:16, обрежь первую секунду и добавь субтитры'
+
+    def test_incomplete_model_step_falls_back_to_reading_the_request(self):
+        notes = []
+        steps = dr.validate_media_steps('video_edit', [{'tool': 'video_crop'}, {'tool': 'video_subtitles'}], notes)
+        self.assertEqual(steps, [])
+        self.assertIn('invalid_media_steps_dropped', notes[0]['basis'])
+        plan = mc.plan_for(self.REQUEST, 'video', steps)
+        self.assertEqual([(s.tool, s.aspect, s.start) for s in plan.steps],
+                         [('video_crop', '9:16', None), ('video_trim', '', 1.0), ('video_subtitles', '', None)])
+
+    def test_word_form_trims(self):
+        self.assertEqual(mc.plan_for('убери первые две секунды', 'video').steps[0].start, 2.0)
+        self.assertEqual(mc.plan_for('обрежь первую секунду', 'video').steps[0].start, 1.0)
+        self.assertEqual(mc.plan_for('обрежь последние 2 секунды', 'video').steps, [])
+
+    def test_valid_steps_still_pass(self):
+        steps = dr.validate_media_steps('video_edit', [{'tool': 'video_crop', 'aspect': '9:16'}], [])
+        self.assertEqual(steps[0]['aspect'], '9:16')
+
+
+class RelativeTermsTest(unittest.TestCase):
+    def test_gantt_reads_days_and_weeks(self):
+        bars = dm.gantt(PLAN)
+        self.assertEqual(len(bars), 3)
+        self.assertEqual((bars[0].end - bars[0].start).days, 2)
+        self.assertEqual((bars[2].end - bars[2].start).days, 6)
+        self.assertEqual((bars[1].start - bars[0].start).days, 3)
+
+    def test_parse_relative(self):
+        day1 = date(2026, 12, 22)
+        self.assertEqual(dm.parse_relative('Дни 1–3', day1), (day1, date(2026, 12, 24)))
+        self.assertEqual(dm.parse_relative('1–2 недели', day1), (day1, date(2027, 1, 4)))
+        self.assertEqual(dm.parse_relative('01.12–15.12', day1), (None, None))
+
+
+class ContentPlanDetailsTest(unittest.TestCase):
+    def test_captions_cta_tags_and_days_come_from_blocks(self):
+        posts = pp.read_posts('d', CALENDAR, start=date(2026, 12, 28), day_one=date(2026, 12, 22))
+        self.assertEqual([p.day for p in posts], [date(2026, 12, 22), date(2026, 12, 23)])
+        self.assertTrue(posts[0].caption.startswith('Здравствуйте!'))
+        self.assertEqual(posts[1].cta, 'Приходите на консультацию.')
+        self.assertEqual(posts[1].hashtags, ['#здоровьерядом', '#фармацевт'])
+
+    def test_table_cells_win_over_blocks(self):
+        text = CALENDAR.replace('| День | Рубрика | Формат | Тема |\n|---|---|---|---|',
+                                '| День | Рубрика | Формат | Тема | Подпись |\n|---|---|---|---|---|')
+        text = text.replace('| Кто мы |', '| Кто мы | Своя подпись из таблицы |')
+        text = text.replace('| Что спросить у фармацевта |', '| Что спросить у фармацевта | |')
+        posts = pp.read_posts('d', text, day_one=date(2026, 12, 22))
+        self.assertEqual(posts[0].caption, 'Своя подпись из таблицы')
+        self.assertTrue(posts[1].caption.startswith('Что можно спросить'))
+
+
+class PackagePathTest(unittest.TestCase):
+    def test_long_is_a_no_op_off_windows(self):
+        if os.name == 'nt':
+            self.skipTest('Windows adds the prefix')
+        self.assertEqual(pk._long('/a/b'), Path('/a/b'))
+
+    def test_wrong_kind_steps_are_still_refused(self):
+        with self.assertRaises(ValueError):
+            dr.validate_media_steps('video_edit', [{'tool': 'photo_color', 'warmth': 10}], [])
+        with self.assertRaises(ValueError):
+            dr.validate_media_steps('image_edit', [{'tool': 'video_crop', 'aspect': '9:16'}], [])
+
+    def test_deep_folder_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deep = Path(tmp, *(['папка-проекта-длинная'] * 6))
+            posts = pp.read_posts('d', CALENDAR, day_one=date(2026, 12, 22))
+            receipt = pk.build(deep, posts, {}, project_name='Аптека', plan_title='Контент-план — Аптека')
+            self.assertTrue(Path(receipt['index']).is_file())
+
+
+GUI_SCRIPT = textwrap.dedent(r'''
+import faulthandler, json, time
+faulthandler.dump_traceback_later(200, exit=True)
+from PySide6.QtWidgets import QApplication, QMessageBox
+QMessageBox.warning = staticmethod(lambda *a, **k: None)
+QMessageBox.information = staticmethod(lambda *a, **k: None)
+import app as appmod
+qapp = QApplication.instance() or QApplication([])
+def pump(n=8):
+    for _ in range(n): qapp.processEvents(); time.sleep(0.02)
+studio = appmod.Studio(); studio.show(); pump()
+pid = studio.core.projects.create(appmod.storage_base(), 'Аптека', 'Аптека', 'Сеть аптек', appmod.now())
+studio.refresh_projects(pid); pump()
+from uuid import uuid4
+noop = lambda *a, **k: None
+ids = [uuid4().hex, uuid4().hex]
+studio.core.create_document(noop, project_id=pid, document_id=ids[0], kind='strategy',
+                            title='Стратегия', content='Стратегия: исходный текст', created_at=appmod.now())
+studio.core.create_document(noop, project_id=pid, document_id=ids[1], kind='plans',
+                            title='План', content='План: исходный текст', created_at=appmod.now())
+studio.show_section('strategy'); pump(10)
+studio.open_document(studio.document_ids.index(ids[0])); pump(5)
+before = studio.document_editor.toPlainText()
+ok = studio.save_manager_document(doc_id_override=ids[0], title_override=None,
+                                  content_override=before + '\n\nПРАВКА ВЛАДЕЛЬЦА\n')
+pump(5)
+editor = studio.document_editor.toPlainText()
+studio.show_section('plans'); pump(10)
+row = studio.db.execute('SELECT title,content FROM manager_documents WHERE id=?', (ids[0],)).fetchone()
+print('RESULT ' + json.dumps({'ok': ok, 'editor': editor, 'title': row[0], 'content': row[1]},
+                             ensure_ascii=False), flush=True)
+''')
+
+
+class EditorStaysInStepTest(unittest.TestCase):
+    def test_saved_edition_is_not_overwritten_when_leaving(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, AI_SMM_TEST_ROOT=home, QT_QPA_PLATFORM='offscreen',
+                       AI_SMM_DISABLE_KEYRING='1', ANTHROPIC_API_KEY='', KIE_AI_API_KEY='',
+                       OLLAMA_HOST='http://127.0.0.1:9')
+            proc = subprocess.run([sys.executable, '-c', GUI_SCRIPT], cwd=str(HERE), env=env,
+                                  capture_output=True, text=True, timeout=400)
+        line = next((l for l in proc.stdout.splitlines() if l.startswith('RESULT ')), None)
+        self.assertIsNotNone(line, f'exit={proc.returncode}\n' + proc.stdout[-2000:] + proc.stderr[-4000:])
+        out = json.loads(line[7:])
+        self.assertTrue(out['ok'])
+        self.assertIn('ПРАВКА ВЛАДЕЛЬЦА', out['editor'])
+        self.assertIn('ПРАВКА ВЛАДЕЛЬЦА', out['content'])
+        self.assertEqual(out['title'], 'Стратегия')
+
+
+if __name__ == '__main__':
+    unittest.main()
