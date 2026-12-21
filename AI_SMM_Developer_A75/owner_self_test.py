@@ -174,7 +174,9 @@ def preflight(home: Path) -> dict:
         info['version'] = APP_VERSION
     except Exception:
         info['version'] = '?'
-    info['claude_key'] = bool(get_api_key('anthropic'))
+    from claude_route import claude_route
+    info['claude_route'] = claude_route() or ''
+    info['claude_key'] = bool(info['claude_route'])   # Claude через Kie или напрямую
     info['kie_key'] = bool(get_api_key('kie'))
     try:
         from hardware_profile import describe_profile, detect_hardware, select_profile
@@ -202,7 +204,9 @@ def preflight(home: Path) -> dict:
 
 
 def cost_estimate(info) -> str:
-    claude = '$0,8–1,5' if info.get('claude_key') else '$0 (ключа Claude нет)'
+    route = info.get('claude_route')
+    claude = {'kie': '$0,2–0,5 (Claude через Kie)', 'direct': '$0,8–1,5 (Claude напрямую)'}.get(
+        route, '$0,8–1,5' if info.get('claude_key') else '$0 (ключа Claude нет)')
     if info.get('kie_key'):
         price = info.get('kie_price')
         kie = f'≈ ${price:.2f}' if isinstance(price, (int, float)) else 'по тарифу Kie (≈ $0,1)'
@@ -1194,11 +1198,11 @@ def orchestrate(args) -> int:
     print('Тестовая папка (ваши проекты не трогаются):', run_dir, flush=True)
     info = preflight(home)
     print('\nПредпроверка:')
-    for key in ('version', 'claude_key', 'kie_key', 'hardware', 'profile', 'whisper', 'ffmpeg', 'ollama_models',
+    for key in ('version', 'claude_key', 'claude_route', 'kie_key', 'hardware', 'profile', 'whisper', 'ffmpeg', 'ollama_models',
                 'lama', 'voice', 'faster_whisper', 'piper'):
         print(f'  {key}: {info.get(key)}')
     if not info.get('claude_key'):
-        print('\n!!! Ключ Claude не найден. Сохраните его: программа → кнопка режима в шапке чата → '
+        print('\n!!! Ключ Claude не найден (нужен ключ Kie или Anthropic). Сохраните его: программа → кнопка режима в шапке чата → '
               '«Ключи API и расходы…». Без ключа основная часть теста не пройдёт.')
     print('\nПримерная стоимость прогона:', cost_estimate(info))
     print('Время: 20–50 минут. Компьютер можно не трогать; окно программы будет работать само.')

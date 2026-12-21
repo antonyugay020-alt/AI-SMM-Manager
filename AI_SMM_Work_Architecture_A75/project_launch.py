@@ -144,7 +144,8 @@ def estimate_text(db, project_id, count, environ=None):
     if mode.local:
         return local_warning(mode)
     # Автор + до двух кругов проверки: грубая оценка «сверху».
-    per_step = estimate_prompt_cost('anthropic', AUTHOR_MODEL.split('/', 1)[1], 12000, 6000) * 2
+    from claude_route import billing_provider
+    per_step = estimate_prompt_cost(billing_provider(environ), AUTHOR_MODEL.split('/', 1)[1], 12000, 6000) * 2
     note = ' Программа спросит разрешение на отправку данных проекта.' if mode.code == 'pending' else ''
     return f'Оценка стоимости Claude: около ${per_step * count:.2f} за {count} док.' + note
 

@@ -21,21 +21,26 @@ class AiMode:
 
 
 def current_mode(db, project_id, environ=None) -> AiMode:
-    from assistant_cloud import anthropic_key_present, cloud_consent
-    if not anthropic_key_present(environ):
+    from assistant_cloud import cloud_consent
+    from claude_route import claude_route, route_label
+    route = claude_route(environ)
+    if route is None:
         return AiMode('no_key', '💻 Локально (нет ключа)',
-                      'Ключ Claude не сохранён: тексты пишет локальная модель. '
+                      'Ключ Kie или Claude не сохранён: тексты пишет локальная модель. '
                       'Нажмите, чтобы добавить ключ.')
+    via = ' (Kie)' if route == 'kie' else ''
     if not project_id:
-        return AiMode('pending', '☁ Claude', 'Ключ Claude сохранён.')
+        return AiMode('pending', '☁ Claude' + via, 'Claude доступен ' + route_label(route) + '.')
     decision = cloud_consent(db, project_id)
     if decision == 'granted':
-        return AiMode('cloud', '☁ Claude', 'Тексты пишет Claude Sonnet, проверяют Haiku и Opus. '
+        second = 'GPT' if route == 'kie' else 'Opus'
+        return AiMode('cloud', '☁ Claude' + via,
+                      f'Тексты пишет Claude Sonnet {route_label(route)}, проверяют Haiku и {second}. '
                       'Голос, фото и видео обрабатываются на этом ПК.')
     if decision == 'denied':
         return AiMode('denied', '💻 Локально',
                       'Для этого проекта отправка данных в Claude запрещена. Нажмите, чтобы разрешить.')
-    return AiMode('pending', '☁ Claude?',
+    return AiMode('pending', '☁ Claude' + via + '?',
                   'Ключ Claude сохранён; при первом задании программа спросит разрешение для проекта.')
 
 
@@ -43,7 +48,7 @@ def local_warning(mode: AiMode) -> str:
     """A line for cards that start long text work."""
     if not mode.local:
         return ''
-    why = 'нет ключа Claude' if mode.code == 'no_key' else 'облако для проекта запрещено'
+    why = 'нет ключа Claude или Kie' if mode.code == 'no_key' else 'облако для проекта запрещено'
     return ('⚠ Работа пойдёт на локальной модели (' + why + '). Для проверки текстов нужна вторая '
             'локальная модель другого семейства (например, ollama pull gemma3:4b). Надёжнее и быстрее — '
             'включить Claude кнопкой режима в шапке чата.')

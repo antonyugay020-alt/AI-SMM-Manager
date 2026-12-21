@@ -15,7 +15,7 @@ from provider_errors import ProviderHTTPError
 
 _KEYS = {'groq': 'GROQ_API_KEY', 'openrouter': 'OPENROUTER_API_KEY',
          'gemini': 'GEMINI_API_KEY', 'openai': 'OPENAI_API_KEY',
-         'anthropic': 'ANTHROPIC_API_KEY'}
+         'anthropic': 'ANTHROPIC_API_KEY', 'kie': 'KIE_AI_API_KEY'}
 # Решения Q10/Q11: автор текстов — Claude Sonnet 5.5, проверяющий — Claude Haiku 5.5.
 ANTHROPIC_AUTHOR_MODEL = 'anthropic/claude-sonnet-5-5'
 ANTHROPIC_REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
@@ -40,6 +40,10 @@ def parse_cloud_model(model: str):
         raise ValueError('Для бесплатного Groq задавайте модель из текущего Free Plan allowlist')
     if provider == 'anthropic' and not model_id.startswith('claude-'):
         raise ValueError('Для Anthropic задавайте модель Claude, например anthropic/claude-sonnet-5-5')
+    if provider == 'kie':
+        from claude_route import KIE_TEXT_MODELS
+        if model_id not in KIE_TEXT_MODELS:
+            raise ValueError('Для Kie задавайте проверенную текстовую модель, например kie/gpt-6-2-sol')
     if provider == 'gemini' and model_id not in _GEMINI_FREE_MODELS:
         raise ValueError('Для бесплатного Gemini разрешена только gemini-3.1-flash-lite')
     return provider, model_id
@@ -79,8 +83,11 @@ def configured_cloud_models(env=None):
         if provider == 'anthropic' and str(env.get('AI_SMM_ENABLE_ANTHROPIC_API', '')).strip() != '1':
             continue
         if provider == 'anthropic' and env is os.environ:
+            from claude_route import claude_credentials
+            available_key = claude_credentials()[1]
+        elif provider == 'kie' and env is os.environ:
             from cloud_credentials import get_api_key
-            available_key = get_api_key('anthropic')
+            available_key = get_api_key('kie')
         elif provider == 'openai' and env is os.environ:
             # Runtime access and model selection must use the same explicit,
             # process-local credential source; do not export the key to child processes.
@@ -105,9 +112,9 @@ class ProviderRefusal(RuntimeError):
         super().__init__(f'{provider}: модель отказалась выполнять запрос{detail}')
 
 
-def _make_anthropic_client(api_key, timeout):
-    import anthropic
-    return anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
+def _make_anthropic_client(api_key, timeout, route='direct'):
+    from claude_route import make_client
+    return make_client(api_key, timeout, route)
 
 
 def _anthropic_messages(messages, response_format=None):
@@ -137,20 +144,22 @@ def _anthropic_messages(messages, response_format=None):
     return '\n\n'.join(system_parts), turns
 
 
-def _anthropic_request(model_id, messages, timeout, api_key, response_format=None):
+def _anthropic_request(model_id, messages, timeout, api_key, response_format=None, route='direct'):
+    from claude_route import final_message
     system, turns = _anthropic_messages(messages, response_format)
-    client = _make_anthropic_client(api_key, timeout)
+    client = _make_anthropic_client(api_key, timeout, route)
     params = {'model': model_id, 'max_tokens': _ANTHROPIC_MAX_TOKENS, 'messages': turns}
     if system:
         params['system'] = system
     # No temperature: current Claude models reject non-default sampling values.
+    # Streamed: Kie cuts a non-streamed reply off after about a minute.
     if model_id in _ANTHROPIC_SERVER_FALLBACK:
-        response = client.beta.messages.create(
+        response = final_message(client.beta.messages,
             betas=['server-side-fallback-2026-07-01'], fallbacks='default', **params)
     else:
-        response = client.messages.create(**params)
+        response = final_message(client.messages, **params)
     from diagnostic_report import record_model_event
-    record_model_event('cloud_transport_metadata', provider='anthropic',
+    record_model_event('cloud_transport_metadata', provider='anthropic', route=route,
                        stop_reason=str(getattr(response, 'stop_reason', '') or ''))
     if getattr(response, 'stop_reason', None) == 'refusal':
         details = getattr(response, 'stop_details', None)
@@ -204,10 +213,13 @@ def _anthropic_failure(exc):
 
 
 def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
-                  response_format=None):
+                  response_format=None, route='direct'):
+    if provider == 'kie':
+        from claude_route import kie_responses_request
+        return kie_responses_request(model_id, messages, timeout, api_key, response_format)
     if provider == 'anthropic':
         try:
-            return _anthropic_request(model_id, messages, timeout, api_key, response_format)
+            return _anthropic_request(model_id, messages, timeout, api_key, response_format, route)
         except ImportError:
             raise RuntimeError('Не установлен пакет anthropic; выполните установку зависимостей') from None
         except Exception as exc:
@@ -296,19 +308,27 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
     provider, model_id = parsed
     env = os.environ if environ is None else environ
     key_name = _KEYS[provider]
+    route = 'direct'
     if provider == 'openai':
         from cloud_credentials import get_openai_key
         api_key = get_openai_key(environ=environ)
     elif provider == 'anthropic':
+        from claude_route import claude_credentials
+        route, api_key = claude_credentials(environ)
+        if not api_key:
+            raise RuntimeError('Не задан ключ Claude (ключ Kie или ANTHROPIC_API_KEY); облачный запрос не отправлен')
+    elif provider == 'kie':
         from cloud_credentials import get_api_key
-        api_key = get_api_key('anthropic', environ=environ)
+        api_key = get_api_key('kie', environ=environ)
     else:
         api_key = str(env.get(key_name, '') or '').strip()
     if not api_key:
         raise RuntimeError(f'Не задан {key_name}; облачный запрос не отправлен')
     try:
+        # Only Claude has a route; other transports keep the original call shape.
+        extra = {'route': route} if provider == 'anthropic' else {}
         text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
-                                    temperature, response_format=response_format)
+                                    temperature, response_format=response_format, **extra)
     except urllib.error.HTTPError as exc:
         # Keep only non-sensitive structured identifiers; never return provider
         # messages, response bodies, prompts, or authorization material.
@@ -334,7 +354,8 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
         raise failure from None
     try:
         from usage_ledger import record_text_usage
-        record_text_usage(provider, model_id, usage)
+        # Claude through Kie is billed by Kie, so the ledger shows it there.
+        record_text_usage('kie' if route == 'kie' else provider, model_id, usage)
     except Exception:
         pass
     return {'message': {'content': text}, 'done_reason': 'stop',

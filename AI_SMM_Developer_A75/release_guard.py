@@ -32,7 +32,7 @@ REQUIRED_FILES = frozenset({'artifact_staging.py','completion_ledger.py','file_e
 
 # Modules of the December 2026 plan (stages 2-10) and the runtime they wire into.
 REQUIRED_FILES = REQUIRED_FILES | frozenset({
-    'owner_self_test.py', 'RUN_SELF_TEST.cmd', 'api_keys_panel.py', 'application_bootstrap.py', 'application_core.py', 'assistant_cloud.py',
+    'claude_route.py', 'owner_self_test.py', 'RUN_SELF_TEST.cmd', 'api_keys_panel.py', 'application_bootstrap.py', 'application_core.py', 'assistant_cloud.py',
     'assistant_controller.py', 'assistant_research.py', 'assistant_tasks.py', 'assistant_ui.py',
     'batch_runtime.py', 'central_dialogue_transport.py', 'conversation_runtime.py',
     'delivery_report_store.py', 'dialogue_task_links.py', 'document_links.py', 'document_links_ui.py',

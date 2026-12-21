@@ -1,7 +1,7 @@
-"""Выбор моделей ассистента и согласие проекта на облако (решения Q10, Q18).
+"""Выбор моделей ассистента и согласие проекта на облако (решения Q10, Q18, Q29).
 
 Qt-free. Данные проекта уходят в Claude только если:
-1. задан ключ Anthropic (cloud_credentials);
+1. сохранён ключ Kie или Anthropic (cloud_credentials; маршрут — claude_route);
 2. владелец разрешил облако для этого проекта (таблица project_cloud_consent).
 Иначе ассистент работает локально (Ollama) — без сети и без расходов.
 """
@@ -14,9 +14,13 @@ AUTHOR_MODEL = 'anthropic/claude-sonnet-5-5'
 REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
 # The existing acceptance gate needs two independent reviewer families: the
 # source/fact check and the editorial checks must come from different models.
-# Haiku is the main cheap reviewer; Opus is the second independent voice.
+# Haiku is the main cheap reviewer. Through Kie the second independent voice is
+# GPT from another developer (Q29): five times cheaper than Opus and a truly
+# different model family. Opus stays the second reviewer on the direct route.
 SECOND_REVIEWER_MODEL = 'anthropic/claude-opus-5-5'
+KIE_SECOND_REVIEWER_MODEL = 'kie/gpt-6-2-sol'
 REVIEW_POOL = (REVIEWER_MODEL, SECOND_REVIEWER_MODEL)
+KIE_REVIEW_POOL = (REVIEWER_MODEL, KIE_SECOND_REVIEWER_MODEL)
 LOCAL_MODEL = 'qwen3:8b'
 
 
@@ -42,8 +46,14 @@ def set_cloud_consent(db, project_id, granted: bool):
 
 
 def anthropic_key_present(environ=None) -> bool:
-    from cloud_credentials import get_api_key
-    return bool(get_api_key('anthropic', environ=environ))
+    """True when Claude is reachable: a Kie key or an Anthropic key is saved."""
+    from claude_route import claude_available
+    return claude_available(environ)
+
+
+def review_pool(environ=None):
+    from claude_route import claude_route
+    return KIE_REVIEW_POOL if claude_route(environ) == 'kie' else REVIEW_POOL
 
 
 def consent_needed(db, project_id, environ=None) -> bool:
@@ -56,9 +66,14 @@ def assistant_models(db, project_id, environ=None) -> dict:
     from central_dialogue_transport import default_central_model
     cloud = anthropic_key_present(environ) and cloud_consent(db, project_id) == 'granted'
     if cloud:
+        from claude_route import KIE_LIGHT_MODEL, claude_route
+        route = claude_route(environ)
         return {'cloud': True, 'central': AUTHOR_MODEL, 'author': AUTHOR_MODEL,
-                'reviewer': REVIEWER_MODEL, 'review_pool': REVIEW_POOL, 'extractor': REVIEWER_MODEL,
-                'research': AUTHOR_MODEL.split('/', 1)[1], 'reason': 'claude_consented'}
+                'reviewer': REVIEWER_MODEL, 'review_pool': review_pool(environ), 'extractor': REVIEWER_MODEL,
+                'research': AUTHOR_MODEL.split('/', 1)[1], 'route': route,
+                # Short chores (hashtags) go to the cheap model when Kie is the route.
+                'light': KIE_LIGHT_MODEL if route == 'kie' else AUTHOR_MODEL,
+                'reason': 'claude_consented'}
     reason = 'no_anthropic_key' if not anthropic_key_present(environ) else (
         'cloud_denied' if cloud_consent(db, project_id) == 'denied' else 'consent_pending')
     return {'cloud': False, 'central': default_central_model(environ), 'author': LOCAL_MODEL,
