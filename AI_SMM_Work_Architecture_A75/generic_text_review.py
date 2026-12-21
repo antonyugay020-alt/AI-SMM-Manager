@@ -894,6 +894,9 @@ def _validate_text_applicability(request,draft,context,verdict,author,*,full_rev
     return {**out,**checked}
 
 
+MAX_REPAIR_ROUNDS = 2  # Q11: at most two targeted revision rounds.
+
+
 def run_quality_cycle(request, result, context, *, reviewer=review_text,
                       repairer=repair_text, model='qwen3:8b', reviewer_models=None, report=None):
     """Review generic drafts; bounded workflows repair once and retain first-pass evidence."""
@@ -1009,6 +1012,35 @@ def run_quality_cycle(request, result, context, *, reviewer=review_text,
             return {**result, 'answer': revised, 'quality_review': {
                 **verdict2, 'attempts': 2, 'repair_applied': True,
                 'previous_issues': verdict['issues']}}
+        if (reviewer is review_text and repairer is repair_text
+                and verdict2.get('issues') and not verdict2.get('review_errors')
+                and final_repair_limit(context, MAX_REPAIR_ROUNDS) >= MAX_REPAIR_ROUNDS):
+            # Second (last) targeted revision round, Q11: at most 2 rounds.
+            if report:
+                report('text_second_revision_round', issue_count=len(verdict2['issues']))
+            revised2 = repairer(request, revised, verdict2['issues'], context,
+                                model=roles.revision_author, report=report)
+            working_draft = revised2
+            with acceptance_model_pool(roles.reviewer_pool or role_pool):
+                verdict3 = reviewer(request, revised2, context, model=roles.revision_author,
+                                    reviewer_models=reviewer_models,
+                                    previous_reviewers=verdict2.get('reviewer_models'), report=report)
+                verdict3 = _validate_text_applicability(request, revised2, context, verdict3,
+                    roles.revision_author, full_review=lambda: reviewer(request, revised2, context,
+                        model=roles.revision_author, previous_reviewers=verdict3.get('reviewer_models'),
+                        report=report), report=report)
+            verdict3['initial_author_model'] = model
+            verdict3['revision_author_model'] = roles.revision_author
+            verdict3['revision_role_policy'] = roles.reason
+            reviews.append(verdict3)
+            previous = [*verdict['issues'], *verdict2['issues']]
+            if verdict3.get('pass'):
+                return {**result, 'answer': revised2, 'quality_review': {
+                    **verdict3, 'attempts': 3, 'repair_applied': True, 'revision_rounds': 2,
+                    'previous_issues': previous}}
+            return {**result, 'action': 'write_blocked', 'answer': revised2,
+                    'quality_review': {**verdict3, 'attempts': 3, 'repair_applied': True,
+                                       'revision_rounds': 2, 'previous_issues': previous}}
         return {**result, 'action': 'write_blocked', 'answer': revised,
                 'quality_review': {**verdict2, 'attempts': 2,
                                    'repair_applied': True,

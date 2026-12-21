@@ -1635,6 +1635,8 @@ class Studio(QMainWindow):
         self.document_detail_layout.addWidget(self.document_title)
         from document_links_ui import LinkedDocuments
         self.linked_docs = LinkedDocuments(self, doc_buttons_more, self.document_detail_layout)
+        from review_remarks import RemarksBar
+        self.remarks_bar = RemarksBar(self, self.document_detail_layout)
         self.document_editor = QTextEdit()
         self.document_editor.setPlaceholderText('План, стратегия, этапы, KPI, схема Mermaid или другой рабочий материал…')
         self.document_views = QTabWidget()
@@ -2453,6 +2455,8 @@ class Studio(QMainWindow):
                 self._loading_document = False
         linked=getattr(self,'linked_docs',None)
         if linked is not None:linked.refresh(self.active_document_id)
+        remarks_bar=getattr(self,'remarks_bar',None)
+        if remarks_bar is not None:remarks_bar.refresh(self.active_document_id)
         views=getattr(self,'kind_views',None)
         if views is not None:views.set_document(record[0] if record else None)
 
@@ -4968,6 +4972,14 @@ class Studio(QMainWindow):
             event.ignore();return
         voice=getattr(self,'voice',None)
         if voice is not None:voice.shutdown()
+        # Panel jobs (advice, publications, photo) may still finish a cloud
+        # call: let them end before Qt destroys their thread objects.
+        import sys as _sys
+        for name in ('project_panel','publication_panel','photo_panel'):
+            module=_sys.modules.get(name)
+            for job in list(getattr(getattr(module,'_Job',None),'_alive',()) or ()):
+                try:job.wait(15000)
+                except RuntimeError:pass
         super().closeEvent(event)
 
     def set_pending_task(self,request,question):
@@ -5095,6 +5107,15 @@ class Studio(QMainWindow):
             if semantic:
                 from completion_gate import standalone_review_matches
                 accepted=accepted and standalone_review_matches(quality,instruction,task.get('answer'))
+            from review_remarks import can_save_with_remarks, summarize as summarize_remarks
+            if not accepted and can_save_with_remarks(task.get('answer'),quality):
+                # Owner decision (rc6, Q11): after the bounded revision rounds the
+                # draft is saved WITH its remaining remarks, never as "checked".
+                task['review_remarks']=summarize_remarks(quality) or [
+                    'Редакторская проверка не подтвердила текст полностью.']
+                self.record_task_lifecycle('saved_with_review_remarks',completion_verified=False,
+                    remarks=task['review_remarks'])
+                accepted=True
             if not accepted:
                 task['quality_review']={**(quality if isinstance(quality,dict) else {}),
                     'status':'BLOCKED','pass':False,
@@ -5131,8 +5152,11 @@ class Studio(QMainWindow):
                               for item in issues if isinstance(item,dict))
             if not reasons:
                 reasons=str(review.get('reason') or 'Редакторская проверка не завершилась.')
-            answer=('Черновик не сохранён как готовый документ: после одной адресной доработки '
-                    'он не прошёл проверку. Контрольная копия сохранена для продолжения.\n\n'+reasons+
+            rounds=int(review.get('revision_rounds') or (1 if review.get('repair_applied') else 0))
+            stage_text=(f'после доработки ({rounds} кр.) он не прошёл проверку' if rounds
+                        else 'редакторская проверка его не приняла')
+            answer=('Черновик не сохранён как готовый документ: '+stage_text+
+                    '. Контрольная копия сохранена для продолжения.\n\n'+reasons+
                     '\n\nНапишите «продолжи задание», чтобы повторно обработать этот черновик.')
             self.core.outcomes.park_and_reply_in_transaction(self.current_project,instruction,question,answer,
                 revision_id=getattr(self,'task_revision_id',None),timestamp=now())
@@ -5375,7 +5399,8 @@ class Studio(QMainWindow):
                     self.text_editor.setPlainText(answer)
                     self.save_ai_document(self.task_instruction, answer,kind=self.task_semantic_kind if semantic else None)
                     latest=self.core.data.latest_document(self.current_project)
-                    if (not latest or latest[1] != answer or (semantic and
+                    remarks=task.get('review_remarks') or []
+                    if (not latest or latest[1] != answer or (semantic and not remarks and
                             not standalone_review_matches(task.get('quality_review'),self.task_instruction,latest[1]))):
                         self.ai_status.setText('Задание не завершено')
                         self.append_chat('AI-менеджер','Сохранение документа не подтверждено. Задание оставлено незавершённым.')
@@ -5394,7 +5419,7 @@ class Studio(QMainWindow):
                         'request_sha256':hashlib.sha256(self.task_instruction.encode('utf-8')).hexdigest(),
                         'artifact_id':latest[0],
                         'artifact_sha256':hashlib.sha256(answer.encode('utf-8')).hexdigest(),
-                        'quality_review':quality,'saved_and_read_back':False,
+                        'quality_review':quality,'review_remarks':list(task.get('review_remarks') or []),'saved_and_read_back':False,
                         'completed_at':datetime.now(timezone.utc).isoformat()}
                     # Never write the receipt before commit: a SQL rollback must
                     # leave no durable success receipt on disk.
@@ -5408,6 +5433,11 @@ class Studio(QMainWindow):
                         artifact_id=latest[0], content=answer, request=self.task_instruction,
                         receipt_path=receipt_path, pending_path=pending_checkpoint,
                         project_workspace=self.core.workspace(self.current_project), receipt_data=receipt_data)
+                    from review_remarks import record as record_remarks, chat_note as remarks_note
+                    record_remarks(self.db,self.current_project,latest[0],remarks)
+                    if remarks:
+                        note=remarks_note(remarks)
+                        self._after_result_commit(lambda: self.append_chat('AI-менеджер',note))
                     # The project document and all post-commit effects now share
                     # one ledger. Task completion is a *derived* state, never a
                     # pre-commit GUI assertion or an unverified model response.

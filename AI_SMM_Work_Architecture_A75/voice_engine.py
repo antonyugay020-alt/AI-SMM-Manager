@@ -243,7 +243,22 @@ class Transcriber:
         audio = np.asarray(audio, dtype='float32').reshape(-1)
         if audio.size < SAMPLE_RATE // 4:
             return ''
-        model = self.load()
+        try:
+            return self._run(self.load(), audio)
+        except VoiceUnavailable:
+            raise
+        except Exception:
+            if self.device == 'cpu':
+                raise
+            # The CUDA runtime can be missing only at use time (for example
+            # cublas64_12.dll on Windows): segments are decoded lazily, so the
+            # model loads fine and fails on the first encode. Retry on CPU.
+            self.device = 'cpu'
+            self._model = self._create('cpu')
+            return self._run(self._model, audio)
+
+    @staticmethod
+    def _run(model, audio) -> str:
         segments, _info = model.transcribe(
             audio, language='ru', vad_filter=True, beam_size=5,
             condition_on_previous_text=False)

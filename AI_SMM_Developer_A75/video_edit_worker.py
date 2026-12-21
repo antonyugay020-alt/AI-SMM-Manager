@@ -117,6 +117,11 @@ def plan_message(plan, ctx=None) -> str:
     return '\n'.join(lines)
 
 
+FFMPEG_MISSING = ('Для обработки видео нужен бесплатный FFmpeg, а он не найден. Установите его один раз: '
+                  'откройте PowerShell и выполните  winget install --id Gyan.FFmpeg -e  '
+                  'затем закройте и снова запустите программу. Автоматически ничего не скачиваю.')
+
+
 def start_video_edit(studio, steps, instruction=''):
     """Start the worker for the current project, or explain why not. Returns the worker or None."""
     source = getattr(getattr(studio, 'source', None), 'path', None)
@@ -125,8 +130,7 @@ def start_video_edit(studio, steps, instruction=''):
         studio.append_chat('AI-менеджер', 'Для обработки выберите видеофайл как исходник.')
         return None
     if not shutil.which('ffmpeg'):
-        studio.append_chat('AI-менеджер', 'Для обработки видео нужен бесплатный FFmpeg. Он не установлен '
-                           'или не найден в PATH. Автоматически ничего не скачиваю.')
+        studio.append_chat('AI-менеджер', FFMPEG_MISSING)
         return None
     try:
         plan = mc.plan_for(instruction, 'video', steps)

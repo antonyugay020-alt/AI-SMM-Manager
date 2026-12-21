@@ -863,6 +863,17 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
                     'adjudication':'not_business_claim','classification_reason':decision['reason'].strip(),
                     'interpretation':{key:decision[key] for key in (*SEMANTIC_PROPERTIES,'invitation_kind') if key in decision}})
                 continue
+            if ((cls=='uncertain' or verdict=='uncertain')
+                    and is_sentence_fragment(original.get('evidence_segment') or original.get('quote')
+                                             or original.get('claim') or '')):
+                # A cut-off piece of a sentence ("к базе.") asserts nothing.
+                # It must not stop the whole review as "unfinished source check".
+                if report:
+                    report('source_adjudication_finding_classified',batch=batch_number,
+                           finding=finding_id,classification='fragment',**audit_context(original))
+                non_business.append({**original,'statement_class':'fragment',
+                    'adjudication':'not_business_claim','classification_reason':decision['reason'].strip()})
+                continue
             if cls=='uncertain' or verdict=='uncertain':
                 blocking.append({**original,'statement_class':cls,'adjudication':'uncertain',
                     'adjudication_trace':trace,'reason':str(original.get('reason') or '')+
@@ -944,3 +955,13 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
                 'adjudication_trace':trace,'reason':str(original.get('reason') or '')+
                 ' Дополнительная сверка источника: '+detail})
     return {'supported':supported,'blocking':blocking,'non_business':non_business}
+
+
+def is_sentence_fragment(text):
+    """True for a cut-off piece of text with too few words to assert anything."""
+    import re as _re
+    text=str(text or '').strip()
+    words=_re.findall(r'[\wёЁ]+',text)
+    # A cut-off piece starts mid-sentence (lowercase); hashtags and labels do not.
+    return (0 < len(words) <= 3 and not _re.search(r'\d',text)
+            and bool(_re.match(r'[a-zа-яё]',text)))
