@@ -56,11 +56,12 @@ LOCAL_REQUEST = 'Сделай короткую стратегию продвиж
 
 LAUNCH_TIMEOUT = 50 * 60
 TURN_TIMEOUT = 15 * 60
+VIDEO_TIMEOUT = 12 * 60  # subtitles stop after 10 min, then one FFmpeg pass
 IDLE_FAIL_SECONDS = 20
 MODAL_GUARD_MS = 3000
 # A step that blocks the window longer than this is recorded as hung.
 STEP_HANG_LIMIT = 20 * 60
-STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 40 * 60}
+STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 25 * 60}
 LOCAL_TIMEOUT = 25 * 60
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
@@ -885,14 +886,14 @@ class Session:
         started = time.time()
         turn = s.send(VIDEO_REQUEST)
         ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
-        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, VIDEO_TIMEOUT)
         seconds = round(time.time() - started, 1)
         shots.append(s.shot('video'))
         rows = [r[0] for r in s.db.execute(
             "SELECT path FROM project_files WHERE project_id=? AND kind='video' ORDER BY rowid", (pid,))]
         new = rows[before:]
         details = {'секунд': seconds, 'состояние хода': state, 'новые файлы': [Path(p).name for p in new],
-                   'чат': s.chat[-6:]}
+                   'чат': s.chat[-10:]}
         require(new, 'обработанное видео не появилось')
         out = Path(new[-1])
         probe = shutil.which('ffprobe')
@@ -1264,6 +1265,7 @@ def run_child(cmd, env, log_path, timeout):
         try:
             for line in proc.stdout:
                 log.write(line)
+                log.flush()  # rc9 run: the log stayed empty when the window closed abruptly
                 sys.stdout.write(line)
                 sys.stdout.flush()
         finally:
@@ -1309,7 +1311,12 @@ def orchestrate(args) -> int:
     log = run_dir / 'session.log'
     for session, timeout in ((1, 3 * 3600), (2, 3600)):
         print(f'\n--- Сессия {session} {"(основная)" if session == 1 else "(перезапуск)"} ---', flush=True)
-        code = run_child(_session_cmd(args, run_dir, session), env, log, timeout)
+        try:
+            code = run_child(_session_cmd(args, run_dir, session), env, log, timeout)
+        except Exception as exc:  # the report must still be written
+            code = -1
+            with log.open('a', encoding='utf-8') as out:
+                out.write(f'\nОШИБКА ЗАПУСКА СЕССИИ {session}: {type(exc).__name__}: {exc}\n')
         if code != 0:
             print(f'Сессия {session} завершилась с кодом {code}; подробности в session.log', flush=True)
     for logs in (run_dir / 'root' / 'logs',):

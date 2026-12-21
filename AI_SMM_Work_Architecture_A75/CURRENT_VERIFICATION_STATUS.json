@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.0-rc9: Kie outage backoff (20 s, 1 min, 2 min) and a launch step retry after 3 min on provider failures; includes 1.0-rc8: fixes from the owner rc7 self-test (RTX 2080): Claude via Kie falls back to the direct Anthropic key (or retries after 20 s) on provider 5xx/429; the editor reloads documents saved by override so leaving no longer overwrites them; incomplete model video steps fall back to the keyword plan; publication packages use Windows long paths; content plan reads captions/CTA/hashtags from numbered blocks and «День N» slots; Gantt reads relative terms; launch asks for a numeric KPI table."
+    "name": "Release candidate 1.0-rc10: an unbindable author fiction proposal is dropped (factual policy) instead of failing the task; an explicit trim phrase overrides a contradicting model trim; includes 1.0-rc9: Kie outage backoff (20 s, 1 min, 2 min) and a launch step retry after 3 min on provider failures; includes 1.0-rc8: fixes from the owner rc7 self-test (RTX 2080): Claude via Kie falls back to the direct Anthropic key (or retries after 20 s) on provider 5xx/429; the editor reloads documents saved by override so leaving no longer overwrites them; incomplete model video steps fall back to the keyword plan; publication packages use Windows long paths; content plan reads captions/CTA/hashtags from numbered blocks and «День N» slots; Gantt reads relative terms; launch asks for a numeric KPI table."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,

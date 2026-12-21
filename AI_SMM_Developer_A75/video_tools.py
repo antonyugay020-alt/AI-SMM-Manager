@@ -194,6 +194,54 @@ def _speed(steps):
     return step.speed if step else 1.0
 
 
+SUBTITLE_LIMIT_S = 600   # speech recognition for subtitles; the video is finished without them after this
+FFMPEG_LIMIT_S = 1200    # one FFmpeg pass of a short Instagram clip
+
+
+def _isolatable(transcriber):
+    """A real faster-whisper recogniser (not a test fake) runs in its own process."""
+    try:
+        import voice_engine as ve
+    except ImportError:
+        return False
+    return isinstance(transcriber, ve.Transcriber) and getattr(transcriber, '_factory', None) is None
+
+
+def _transcribe_with_limit(transcriber, wav, limit=None):
+    """Recognition in a helper thread with a deadline (owner run rc9: the video
+    step never finished). A stuck recogniser no longer holds the whole edit:
+    the video is produced without subtitles and the owner is told why."""
+    import threading
+    limit = SUBTITLE_LIMIT_S if limit is None else limit
+    if _isolatable(transcriber):
+        import subtitle_recognition as sr
+        try:
+            transcriber._resolve()
+            segments = sr.recognise(wav, transcriber.model_name, transcriber.device, limit=limit)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise vx.VideoExtraError(str(exc) + '; видео собрано без субтитров') from exc
+        return vx.cues_from_segments(segments)
+    box = {}
+
+    def work():
+        try:
+            box['cues'] = vx.transcribe(transcriber, wav)
+        except BaseException as exc:  # handed back to the caller below
+            box['error'] = exc
+    thread = threading.Thread(target=work, name='subtitle-recognition', daemon=True)
+    thread.start()
+    thread.join(limit)
+    if thread.is_alive():
+        raise vx.VideoExtraError(f'распознавание речи не уложилось в {int(limit // 60)} мин; '
+                                 'видео собрано без субтитров')
+    if 'error' in box:
+        error = box['error']
+        if isinstance(error, vx.VideoExtraError):
+            raise error
+        raise vx.VideoExtraError('распознавание речи не удалось: ' + str(error)) from error
+    return box.get('cues') or []
+
+
 def _make_subtitles(base, work, srt_copy, steps, ctx, notes, run):
     """Recognise speech of the fragment and write ``subs.srt``. Returns its name or None."""
     start, end = _trim(steps)
@@ -202,7 +250,7 @@ def _make_subtitles(base, work, srt_copy, steps, ctx, notes, run):
         if not vx.extract_audio(base, wav, start=start, length=None if end is None else end - start, run=run):
             notes.append('Субтитры: в этом отрезке видео нет звука')
             return None
-        cues = vx.transcribe(ctx.transcriber, wav)
+        cues = _transcribe_with_limit(ctx.transcriber, wav)
     except vx.VideoExtraError as exc:
         notes.append('Субтитры: ' + str(exc))
         return None
@@ -274,12 +322,12 @@ def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shuti
             notify('Собираю итоговое видео…')
             job = build_job(base, output, steps, nvenc=nvenc, has_audio=audio, ctx=ctx,
                             lut=lut, subtitles=subtitles)
-            proc = run(job.args, capture_output=True, text=True, timeout=3600,
+            proc = run(job.args, capture_output=True, text=True, timeout=FFMPEG_LIMIT_S,
                        creationflags=_flags(), cwd=str(work))
             if proc.returncode and nvenc:
                 job = build_job(base, output, steps, nvenc=False, has_audio=audio, ctx=ctx,
                                 lut=lut, subtitles=subtitles)
-                proc = run(job.args, capture_output=True, text=True, timeout=3600,
+                proc = run(job.args, capture_output=True, text=True, timeout=FFMPEG_LIMIT_S,
                            creationflags=_flags(), cwd=str(work))
             if proc.returncode or not output.is_file() or output.stat().st_size == 0:
                 raise VideoToolError('FFmpeg не смог обработать видео: ' + (proc.stderr or '')[-1500:])

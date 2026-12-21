@@ -153,6 +153,9 @@ def start_video_edit(studio, steps, instruction=''):
                         and studio.append_chat('AI-менеджер', text))
     worker.progress.connect(lambda text: studio.ai_status.setText(text)
                             if getattr(studio, 'ai_status', None) is not None else None)
+    # Each stage also goes to the chat, so a slow or stuck stage is visible in the log.
+    worker.progress.connect(lambda text, pid=project_id: studio.current_project == pid
+                            and studio.append_chat('Система', 'Видео: ' + text))
     worker.finished.connect(studio.video_finished)
     worker.start()
     studio.append_chat('AI-менеджер', 'Обрабатываю видео локально. Исходник не изменяется.')

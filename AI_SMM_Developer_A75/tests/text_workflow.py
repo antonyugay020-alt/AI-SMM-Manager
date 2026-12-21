@@ -87,7 +87,15 @@ def _run_text_task(request, context, *, model, review_model, progress, planner,
             if on_initial_response:
                 on_initial_response(initial)
             if isinstance(initial,dict) and initial.get('action')=='write':
-                permission=bind_creative_permission(request,initial.get('content_contract'))
+                try:
+                    permission=bind_creative_permission(request,initial.get('content_contract'))
+                except ValueError as exc:
+                    # The author's fiction/hypothesis proposal is only a proposal
+                    # (owner run rc9: a paraphrased quote stopped the whole task).
+                    # Drop it and keep the strictest policy: everything factual.
+                    report('creative_permission_dropped',reason=str(exc)[:200])
+                    initial={**initial,'content_contract':{'mode':'factual'}}
+                    permission=None
                 if permission:
                     state['proposed_content_contract']=permission
             if unreviewed_reason is not None:

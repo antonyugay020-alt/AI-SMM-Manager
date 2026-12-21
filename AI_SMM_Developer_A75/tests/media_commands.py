@@ -391,5 +391,23 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
     """Model steps when present, otherwise the marked keyword fallback."""
     plan = model_plan(raw_steps, kind) if raw_steps else None
     if plan is not None:
+        if kind == 'video':
+            _correct_trim(plan, text)
         return plan
     return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
+
+
+def _correct_trim(plan, text):
+    """An explicit trim phrase in the owner's words wins over the model's trim.
+
+    Owner run rc9: «обрежь первую секунду» came back from the model as
+    start 0, end 1 («оставить первые 1 с») — the opposite of the request.
+    """
+    said = next((step for clause in clauses(text) for step in [_trim_from(clause)] if step is not None), None)
+    if said is None:
+        return
+    for index, step in enumerate(plan.steps):
+        if step.tool == 'video_trim':
+            if (step.start, step.end) != (said.start, said.end):
+                plan.steps[index] = said
+            return

@@ -325,3 +325,99 @@ class LaunchOutageRetryTest(unittest.TestCase):
         s.finish('failed')
         launcher.poll()
         self.assertFalse(launcher.active)
+
+
+class Rc10OwnerRunTest(unittest.TestCase):
+    """Owner rc9 run: a paraphrased fiction quote stopped the strategy; the model inverted a trim."""
+
+    def test_model_trim_that_contradicts_the_request_is_corrected(self):
+        raw = [{'tool': 'video_crop', 'aspect': '9:16'}, {'tool': 'video_trim', 'start': 0.0, 'end': 1.0},
+               {'tool': 'video_subtitles'}]
+        plan = mc.plan_for('Сделай это видео 9:16, обрежь первую секунду и добавь субтитры', 'video', raw)
+        trim = [s for s in plan.steps if s.tool == 'video_trim'][0]
+        self.assertEqual((trim.start, trim.end), (1.0, None))
+        keep = mc.plan_for('оставь первые 5 секунд', 'video', [{'tool': 'video_trim', 'start': 0.0, 'end': 5.0}])
+        self.assertEqual((keep.steps[0].start, keep.steps[0].end), (0.0, 5.0))
+
+    def test_unbindable_fiction_proposal_is_dropped_not_fatal(self):
+        import agent_runtime, generic_text_review, text_workflow
+        seen = {}
+        draft = 'Стратегия. ' + 'Цели и KPI по месяцам. ' * 6
+        proposal = {'mode': 'hypothetical', 'permission_quote': 'цитата, которой нет в задании'}
+
+        def cycle(request, initial, state, **kw):
+            seen['contract'] = initial.get('content_contract')
+            seen['proposed'] = state.get('proposed_content_contract')
+            return {'action': 'write', 'answer': initial['answer']}
+        with mock.patch.object(agent_runtime, 'route_text_intent', lambda *a, **k: {'action': 'write'}), \
+                mock.patch.object(agent_runtime, 'write_requested_artifact',
+                                  lambda *a, **k: {'action': 'write', 'answer': draft, 'content_contract': proposal}), \
+                mock.patch.object(generic_text_review, 'select_reviewer_models', lambda *a, **k: (None, [])), \
+                mock.patch.object(generic_text_review, 'run_quality_cycle', cycle):
+            result = text_workflow.run_text_task('Сделай стратегию на 3 месяца', {}, model='anthropic/claude-sonnet-5-5')
+        self.assertEqual(result['action'], 'write')
+        self.assertEqual(seen['contract'], {'mode': 'factual'})
+        self.assertIsNone(seen['proposed'])
+
+
+class VideoDeadlineTest(unittest.TestCase):
+    """Owner rc9 run: the video step never finished; recognition now has a deadline."""
+
+    def test_stuck_recognition_gives_up_and_the_video_goes_on(self):
+        import threading
+        import video_tools as vt
+        import video_extras as vx
+        release = threading.Event()
+        with mock.patch.object(vx, 'transcribe', lambda *a, **k: release.wait(5) or []):
+            with self.assertRaises(vx.VideoExtraError) as caught:
+                vt._transcribe_with_limit(object(), 'x.wav', limit=0.2)
+        release.set()
+        self.assertIn('без субтитров', str(caught.exception))
+
+    def test_recognition_result_and_errors_pass_through(self):
+        import video_tools as vt
+        import video_extras as vx
+        with mock.patch.object(vx, 'transcribe', lambda *a, **k: ['cue']):
+            self.assertEqual(vt._transcribe_with_limit(object(), 'x.wav', limit=5), ['cue'])
+
+        def broken(*a, **k):
+            raise RuntimeError('cublas64_12.dll')
+        with mock.patch.object(vx, 'transcribe', broken):
+            with self.assertRaises(vx.VideoExtraError):
+                vt._transcribe_with_limit(object(), 'x.wav', limit=5)
+
+    def test_ffmpeg_pass_has_a_bounded_timeout(self):
+        import video_tools as vt
+        self.assertLessEqual(vt.FFMPEG_LIMIT_S, 1800)
+        self.assertNotIn('timeout=3600', Path(vt.__file__).read_text(encoding='utf-8'))
+
+
+class IsolatedSubtitlesTest(unittest.TestCase):
+    """A native crash of the recogniser on the graphics card must not take the program down."""
+
+    def test_crash_on_cuda_retries_on_cpu(self):
+        import subtitle_recognition as sr
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args[-1])
+            if args[-1] == 'cuda':
+                return subprocess.CompletedProcess(args, 3221225477, '', 'access violation')
+            return subprocess.CompletedProcess(args, 0, json.dumps({'segments': [
+                {'start': 0.0, 'end': 1.2, 'text': 'привет', 'words': [{'word': 'привет', 'start': 0.0, 'end': 1.2}]}]}), '')
+        segments = sr.recognise('a.wav', 'medium', 'cuda', limit=60, run=run)
+        self.assertEqual(calls, ['cuda', 'cpu'])
+        self.assertEqual(segments[0].words[0].word, 'привет')
+
+    def test_both_failing_is_an_error_not_a_crash(self):
+        import subtitle_recognition as sr
+        run = lambda args, **kw: subprocess.CompletedProcess(args, 1, '', 'boom')
+        with self.assertRaises(RuntimeError):
+            sr.recognise('a.wav', 'small', 'cpu', limit=60, run=run)
+
+    def test_only_real_recognisers_are_isolated(self):
+        import video_tools as vt
+        import voice_engine as ve
+        self.assertTrue(vt._isolatable(ve.Transcriber({'whisper_model': 'small', 'whisper_device': 'cpu'})))
+        self.assertFalse(vt._isolatable(ve.Transcriber({}, factory=lambda *a, **k: None)))
+        self.assertFalse(vt._isolatable(object()))
