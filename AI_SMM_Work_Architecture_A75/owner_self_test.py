@@ -1,0 +1,1262 @@
+# -*- coding: utf-8 -*-
+"""Автономный тестер версии 1.0 на ПК владельца (rc4).
+
+Запуск: RUN_SELF_TEST.cmd.  Тестер сам проходит чек-лист 1.0 в настоящем окне
+программы: с реальным Claude, Kie, LaMa, FFmpeg, Whisper и Piper на этом ПК.
+
+* Ваши проекты не трогаются: программа работает в отдельной папке
+  «Документы\\AI SMM Studio\\self_test\\<время>\\root».
+* Ключи берутся из диспетчера учётных данных Windows; в отчёт они не попадают.
+* Перед стартом показывается примерная стоимость, без «Д» ничего не запускается.
+* Итог: report.html (открывается сам) и self_test_report.zip для разработчика.
+
+Устройство: этот процесс (без Qt) делает предпроверку, спрашивает согласие и
+запускает две сессии окна отдельными процессами — так падение окна не теряет
+уже записанные шаги, а вторая сессия проверяет перезапуск на тех же данных.
+Каждый шаг пишется строкой в results.jsonl сразу по завершении.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+import zipfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# ---------------------------------------------------------------- общие данные
+
+PROJECT_NAME = 'Аптека «Здоровье рядом» (автотест)'
+PROJECT_DESCRIPTION = (
+    'Сетевая аптека из 3 точек в спальных районах города. Аудитория — семьи с детьми 25–45 лет и '
+    'пенсионеры. Отличия: бесплатная консультация фармацевта, доставка за 2 часа, накопительная '
+    'карта со скидкой до 7%. Цель в Instagram — узнаваемость в районе, доверие к фармацевтам и '
+    'заказы с доставкой. Тон — заботливый и спокойный.')
+WISHES = ('Без обещаний вылечить и без рекомендаций по дозировкам. Упор на доставку и консультации '
+          'фармацевта. Фирменные хэштеги: #здоровьерядом #аптеканарайоне')
+BRAND_TAGS = ('#здоровьерядом', '#аптеканарайоне')
+CLARIFY_ANSWER = ('Запуск с ближайшего понедельника, публикации 5 раз в неделю, бюджета на рекламу '
+                  'пока нет. Остальное реши сам и продолжай.')
+EDIT_MARK = 'Проверка правки владельца.'
+VIDEO_REQUEST = 'Сделай это видео 9:16, обрежь первую секунду и добавь субтитры'
+VOICE_PHRASE = 'Добавь в задачи: снять Reels про витамины зимой, без медицинских обещаний'
+VOICE_KEYWORDS = ('витамин', 'reels', 'рилс')
+KIE_PROMPT = 'Поставь на стол рядом с коробкой зелёное яблоко, остальное не меняй'
+LOCAL_REQUEST = 'Сделай короткую стратегию продвижения в Instagram для этого проекта на месяц'
+
+LAUNCH_TIMEOUT = 50 * 60
+TURN_TIMEOUT = 15 * 60
+LOCAL_TIMEOUT = 25 * 60
+
+# Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
+STEPS = (
+    ('preflight', '0', 'Оборудование, ключи и модели'),
+    ('mode', '0', 'Режим ассистента (кнопка в шапке чата)'),
+    ('launch', '1', 'Новый проект и «Запуск проекта» (4 документа)'),
+    ('strategy', '2', 'Стратегия: виды, правка владельца, пометка «устарел»'),
+    ('plan', '3', 'План запуска: блок-схема, этапы, Гант'),
+    ('content_plan', '4', 'Контент-план: посты, подписи, хэштеги'),
+    ('tasks_doc', '4', 'Задачи на съёмки: доска и раскадровка'),
+    ('photo_color', '5', 'Фото: цвет по эталону'),
+    ('photo_remove', '5', 'Фото: удаление объекта (LaMa)'),
+    ('photo_kie', '5', 'Фото: ИИ-правка через Kie'),
+    ('video', '5', 'Видео из чата: 9:16, обрезка, субтитры'),
+    ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
+    ('voice', '9', 'Голос: озвучка → распознавание → задание из речи'),
+    ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
+    ('advice', '10', '«Что дальше» и уведомление Windows'),
+    ('restart', '8', 'Перезапуск: всё на месте'),
+    ('local', 'доп.', 'Запасной режим без облака (qwen3:8b)'),
+)
+TITLES = {key: (num, title) for key, num, title in STEPS}
+
+MANUAL = (
+    'Нажмите F9 и скажите фразу в настоящий микрофон: распознаётся ли она?',
+    'Появилось ли во время теста уведомление Windows от AI SMM Studio?',
+    'Откройте документы проекта «Аптека» в отчёте ниже: устраивает ли вас качество текстов?',
+    'Посмотрите фото и видео в папке media/results: устраивает ли качество обработки?',
+)
+
+
+def real_home() -> Path:
+    """Папка данных программы, как у обычного запуска (модели и голоса берём оттуда)."""
+    override = os.environ.get('AI_SMM_SELF_TEST_HOME')
+    return Path(override).expanduser() if override else Path.home() / 'Documents' / 'AI SMM Studio'
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
+
+
+# ------------------------------------------------------------------ результаты
+
+class Results:
+    """results.jsonl: одна строка на шаг, пишется сразу."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def write(self, key, status, *, details=None, error='', seconds=0.0, shots=()):
+        row = {'id': key, 'status': status, 'details': details or {}, 'error': error,
+               'seconds': round(seconds, 1), 'shots': list(shots), 'at': datetime.now().isoformat(timespec='seconds')}
+        with self.path.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps(row, ensure_ascii=False, default=str) + '\n')
+        num, title = TITLES.get(key, ('', key))
+        mark = {'pass': 'OK  ', 'fail': 'FAIL', 'skip': 'SKIP', 'warn': 'WARN'}.get(status, status)
+        print(f'[{mark}] {num} {title} ({row["seconds"]} с)' + (f' — {error}' if error else ''), flush=True)
+        return row
+
+    def read(self) -> dict:
+        rows = {}
+        if self.path.exists():
+            for line in self.path.read_text(encoding='utf-8').splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                rows[row['id']] = row
+        return rows
+
+
+class StepFailed(Exception):
+    pass
+
+
+def empty_views(details, views):
+    """Пустая вкладка вида — замечание (документ есть, но вид ничего не показывает)."""
+    empty = [name for name, ok in views.items() if not ok]
+    if empty:
+        details['_status'] = 'warn'
+        note = 'пустые виды: ' + ', '.join(empty)
+        details['_note'] = (details.get('_note', '') + '; ' + note).strip('; ')
+    return details
+
+
+def require(condition, message):
+    if not condition:
+        raise StepFailed(message)
+
+
+# ------------------------------------------------------------------ предпроверка
+
+def _ollama_models(host='http://127.0.0.1:11434'):
+    import urllib.request
+    try:
+        with urllib.request.urlopen(host.rstrip('/') + '/api/tags', timeout=3) as resp:
+            return sorted(m.get('name', '') for m in json.loads(resp.read().decode('utf-8')).get('models', []))
+    except Exception:
+        return None
+
+
+def _importable(name):
+    import importlib.util
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def preflight(home: Path) -> dict:
+    from cloud_credentials import get_api_key
+    info = {'python': sys.version.split()[0], 'platform': sys.platform}
+    try:
+        from version_info import APP_VERSION
+        info['version'] = APP_VERSION
+    except Exception:
+        info['version'] = '?'
+    info['claude_key'] = bool(get_api_key('anthropic'))
+    info['kie_key'] = bool(get_api_key('kie'))
+    try:
+        from hardware_profile import describe_profile, detect_hardware, select_profile
+        hw = detect_hardware()
+        info['hardware'] = {k: hw.get(k) for k in ('gpu', 'vram_mb', 'vram_free_mb', 'cuda_driver', 'ram_mb',
+                                                   'cpu_cores')}
+        profile = select_profile(hw)
+        info['profile'] = ' · '.join(describe_profile(profile))
+        info['whisper'] = f"{profile.get('whisper_model')} / {profile.get('whisper_device')}"
+    except Exception as exc:  # детали железа не должны останавливать тест
+        info['hardware_error'] = str(exc)
+    info['ffmpeg'] = shutil.which('ffmpeg') is not None
+    info['ollama_models'] = _ollama_models()
+    import photo_tools as pt
+    import voice_engine as ve
+    info['lama'] = pt.lama_installed(home / 'models')
+    info['voice'] = ve.voice_installed(home / 'voices')
+    info['faster_whisper'] = _importable('faster_whisper')
+    info['piper'] = _importable('piper') or _importable('piper_tts')
+    try:
+        info['kie_price'] = pt.kie_edit_price()
+    except Exception:
+        info['kie_price'] = None
+    return info
+
+
+def cost_estimate(info) -> str:
+    claude = '$0,8–1,5' if info.get('claude_key') else '$0 (ключа Claude нет)'
+    if info.get('kie_key'):
+        price = info.get('kie_price')
+        kie = f'≈ ${price:.2f}' if isinstance(price, (int, float)) else 'по тарифу Kie (≈ $0,1)'
+    else:
+        kie = '$0 (ключа Kie нет — шаг будет пропущен)'
+    return f'Claude: {claude}; Kie: {kie}'
+
+
+def fetch_assets(home: Path, info: dict) -> list[str]:
+    """LaMa и голос Piper — те же файлы, что программа скачала бы сама."""
+    notes = []
+    import photo_tools as pt
+    import voice_engine as ve
+    if not info.get('lama'):
+        print('Скачиваю LaMa (~200 МБ) для удаления объектов…', flush=True)
+        try:
+            pt.download_lama(home / 'models')
+            info['lama'] = True
+            notes.append('LaMa скачана в ' + str(home / 'models'))
+        except Exception as exc:
+            notes.append('LaMa не скачалась: ' + str(exc))
+    if not info.get('voice') and info.get('piper'):
+        print('Скачиваю русский голос Piper (~60 МБ)…', flush=True)
+        try:
+            ve.download_voice(home / 'voices')
+            info['voice'] = True
+            notes.append('Голос Piper скачан в ' + str(home / 'voices'))
+        except Exception as exc:
+            notes.append('Голос не скачался: ' + str(exc))
+    return notes
+
+
+# ------------------------------------------------------------------ материалы
+
+def make_media(folder: Path) -> dict:
+    """Фото со «столом», эталон в тёплых тонах, видео с русской речью (если есть FFmpeg)."""
+    from PIL import Image, ImageDraw
+    folder.mkdir(parents=True, exist_ok=True)
+    photo = folder / 'витрина.jpg'
+    img = Image.new('RGB', (960, 720), (190, 200, 215))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 470, 960, 720), fill=(120, 90, 60))              # стол
+    d.rectangle((360, 300, 600, 500), fill=(235, 235, 240))          # коробка
+    d.rectangle((380, 330, 580, 360), fill=(40, 140, 90))            # полоса на коробке
+    d.line((80, 520, 880, 690), fill=(20, 20, 20), width=9)          # «провод»
+    img.save(photo, quality=92)
+    reference = folder / 'эталон.jpg'
+    ref = Image.new('RGB', (640, 480), (230, 170, 110))
+    ImageDraw.Draw(ref).ellipse((180, 120, 460, 360), fill=(250, 210, 150))
+    ref.save(reference, quality=92)
+    return {'photo': photo, 'reference': reference, 'wire_box': (60, 500, 900, 710)}
+
+
+def make_video(folder: Path, speech_wav: Path | None) -> Path | None:
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        return None
+    clip = folder / 'ролик.mp4'
+    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+           'testsrc2=size=1280x720:rate=25:duration=7']
+    if speech_wav and speech_wav.exists():
+        cmd += ['-i', str(speech_wav), '-af', 'apad', '-shortest']
+    else:
+        cmd += ['-f', 'lavfi', '-i', 'sine=duration=7', '-shortest']
+    cmd += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)]
+    subprocess.run(cmd, check=True, timeout=180)
+    return clip
+
+
+def write_wav(path: Path, samples, rate: int):
+    import wave
+    import numpy as np
+    data = np.asarray(samples, dtype='int16')
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(rate))
+        w.writeframes(data.tobytes())
+
+
+def to_16k(samples, rate):
+    import numpy as np
+    audio = np.asarray(samples, dtype='float32') / 32768.0
+    if rate == 16000 or audio.size == 0:
+        return audio
+    n = int(round(audio.size * 16000 / rate))
+    return np.interp(np.linspace(0, audio.size - 1, n), np.arange(audio.size), audio).astype('float32')
+
+
+def docx_bytes(paragraphs):
+    body = ''.join(f'<w:p><w:r><w:t>{html.escape(p)}</w:t></w:r></w:p>' for p in paragraphs)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/'
+                   'package/2006/content-types"/>')
+        z.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                   f'wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    return buf.getvalue()
+
+
+def make_intake_folder(root: Path) -> tuple[Path, Path]:
+    from PIL import Image
+    folder = root / 'Аптека — старые материалы'
+    (folder / 'Документы').mkdir(parents=True, exist_ok=True)
+    (folder / 'Документы' / 'Бриф аптеки.docx').write_bytes(docx_bytes([
+        'Бриф: сеть аптек «Здоровье рядом», 3 точки.', 'Аудитория: семьи с детьми, пенсионеры.',
+        'Сильные стороны: консультация фармацевта, доставка за 2 часа.']))
+    (folder / 'Документы' / 'контент-план ноябрь.csv').write_text(
+        'Дата;Формат;Тема\n03.11.2026;Reels;Витамины осенью\n10.11.2026;Пост;Акция на термометры\n',
+        encoding='utf-8')
+    (folder / 'Документы' / 'отчёт октябрь.md').write_text('# Отчёт за октябрь\nОхват 9 800, ER 2,7%\n',
+                                                           encoding='utf-8')
+    (folder / 'Фото').mkdir(exist_ok=True)
+    Image.new('RGB', (320, 240), (60, 140, 90)).save(folder / 'Фото' / 'витрина.jpg')
+    shutil.copyfile(folder / 'Фото' / 'витрина.jpg', folder / 'Фото' / 'витрина (копия).jpg')
+    archive = root / 'instagram_export.zip'
+    posts = [(datetime.now() - timedelta(days=40), 'Как выбрать витамины для ребёнка — спросите фармацевта'),
+             (datetime.now() - timedelta(days=33), 'Доставка за 2 часа по району')]
+    with zipfile.ZipFile(archive, 'w') as z:
+        z.writestr('your_instagram_activity/content/posts_1.json', json.dumps(
+            [{'media': [{'uri': f'media/posts/{i}.jpg', 'creation_timestamp': int(ts.timestamp()),
+                         'title': cap.encode('utf-8').decode('latin-1')}]} for i, (ts, cap) in enumerate(posts)]))
+    return folder, archive
+
+
+# ------------------------------------------------------------------ сессия окна
+
+class Session:
+    """Одна сессия настоящего окна программы с подменой только модальных вопросов."""
+
+    def __init__(self, args):
+        self.args = args
+        self.run_dir = Path(args.run_dir)
+        self.results = Results(self.run_dir / 'results.jsonl')
+        self.state_path = self.run_dir / 'state.json'
+        self.state = json.loads(self.state_path.read_text(encoding='utf-8')) if self.state_path.exists() else {}
+        self.shots_dir = self.run_dir / 'screens'
+        self.shots_dir.mkdir(parents=True, exist_ok=True)
+        self.home = Path(args.home)
+        self.messages = []   # всплывающие предупреждения программы
+        self.chat = []       # строки чата
+        self.card_choice = 'run'
+        self.launch_cost = ''
+        self.speech = None
+        self._media = None
+        self.cloud_ok = True
+        self.launch_boxes = None
+
+    @property
+    def media(self):
+        if self._media is None:
+            self._media = make_media(self.run_dir / 'media')
+        return self._media
+
+    # --- Qt и окно
+    def boot(self):
+        import faulthandler
+        self._fault = open(self.run_dir / f'faulthandler_{self.args.session}.log', 'w', encoding='utf-8')
+        faulthandler.enable(self._fault)
+        from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+        session = self
+        QMessageBox.warning = staticmethod(lambda *a, **k: session._note('warning', a))
+        QMessageBox.critical = staticmethod(lambda *a, **k: session._note('critical', a))
+        QMessageBox.information = staticmethod(lambda *a, **k: session._note('information', a))
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+        import assistant_ui
+        assistant_ui.ask_cloud_consent = lambda parent, name: True
+
+        def card_exec(dialog):
+            dialog.choice = getattr(assistant_ui, session.card_choice.upper(), session.card_choice)
+            return QDialog.DialogCode.Accepted
+        assistant_ui.TaskCardDialog.exec = card_exec
+        self.qapp = QApplication.instance() or QApplication(sys.argv[:1])
+        import app as appmod
+        import project_launch as L
+        self.appmod, self.L = appmod, L
+
+        def launcher_exec(launcher, dialog):
+            dialog.wishes.setText(WISHES)
+            from PySide6.QtWidgets import QLabel
+            session.launch_cost = ' '.join(w.text() for w in dialog.findChildren(QLabel)
+                                           if 'Claude' in w.text() or 'Локальн' in w.text() or '⚠' in w.text())
+            session.launch_boxes = [b.text() for b, _ in dialog.boxes]
+            dialog.choice = L.RUN if getattr(session, 'cloud_ok', True) else L.CANCEL
+        L.ProjectLauncher._exec = launcher_exec
+
+        def project_dialog_exec(dialog):
+            dialog.name.setText(PROJECT_NAME)
+            dialog.description.setPlainText(PROJECT_DESCRIPTION)
+            return QDialog.DialogCode.Accepted
+        appmod.ProjectDialog.exec = project_dialog_exec
+        self.studio = appmod.Studio()
+        self.studio.setWindowTitle(self.studio.windowTitle() + ' — АВТОТЕСТ')
+        original = self.studio.append_chat
+
+        def record(who, text, *a, **k):
+            line = f'{who}: {text}'
+            session.chat.append(line)
+            print('   ЧАТ ' + line.replace('\n', ' ')[:220], flush=True)
+            return original(who, text, *a, **k)
+        self.studio.append_chat = record
+        self.studio.resize(1500, 950)
+        self.studio.show()
+        self.pump(20)
+
+    def _note(self, kind, args):
+        text = ' | '.join(str(a) for a in args[1:3])
+        self.messages.append(f'{kind}: {text}')
+        print('   ОКНО ' + text.replace('\n', ' ')[:220], flush=True)
+        return None
+
+    def pump(self, n=6, delay=0.02):
+        for _ in range(n):
+            self.qapp.processEvents()
+            time.sleep(delay)
+
+    def wait(self, condition, timeout, *, step=0.2):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.pump(3, 0.01)
+            if condition():
+                return True
+            time.sleep(step)
+        return False
+
+    def shot(self, name, widget=None):
+        widget = widget or self.studio
+        path = self.shots_dir / f'{self.args.session}_{name}.png'
+        try:
+            self.pump(4)
+            widget.grab().save(str(path))
+            return path.name
+        except Exception:
+            return None
+
+    def save_state(self):
+        self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    # --- шаг
+    def step(self, key, fn, *, needs=()):
+        missing = [n for n in needs if not self.state.get('ok', {}).get(n)]
+        if missing:
+            return self.results.write(key, 'skip', error='не выполнен шаг: ' + ', '.join(
+                TITLES[m][1] for m in missing))
+        started = time.time()
+        self.messages.clear()
+        shots = []
+        try:
+            details = fn(shots) or {}
+            status = details.pop('_status', 'pass')
+            error = details.pop('_note', '')
+        except StepFailed as exc:
+            status, error, details = 'fail', str(exc), getattr(exc, 'details', {})
+        except Exception as exc:
+            status, error = 'fail', f'{type(exc).__name__}: {exc}'
+            details = {'traceback': traceback.format_exc()[-3000:]}
+        if self.messages:
+            details['окна программы'] = list(self.messages)
+        if status in ('fail', 'warn'):
+            shot = self.shot(key + '_error')
+            if shot:
+                shots.append(shot)
+        self.state.setdefault('ok', {})[key] = status in ('pass', 'warn')
+        self.save_state()
+        return self.results.write(key, status, details=details, error=error,
+                                  seconds=time.time() - started, shots=shots)
+
+    # --- помощники
+    @property
+    def db(self):
+        return self.studio.db
+
+    def docs(self, pid, kind):
+        return [(i, t, c) for i, t, c in self.db.execute(
+            'SELECT id,title,content FROM manager_documents WHERE project_id=? AND kind=? ORDER BY updated_at',
+            (pid, kind))]
+
+    def doc(self, key):
+        doc_id = (self.state.get('docs') or {}).get(key)
+        require(doc_id, 'документ не создан при запуске проекта')
+        return doc_id
+
+    def open_doc(self, kind, doc_id):
+        self.studio.show_section(kind)
+        self.pump()
+        row = self.studio.document_ids.index(doc_id)
+        self.studio.document_list.setCurrentRow(row)
+        self.pump(10)
+        return row
+
+    def view_tabs(self):
+        from PySide6.QtWidgets import QLabel
+        tabs = self.studio.document_views
+        fixed = getattr(self.studio.kind_views, 'fixed', 4)
+        out = {}
+        for i in range(fixed, tabs.count()):
+            tabs.setCurrentIndex(i)
+            self.pump(6)
+            out[tabs.tabText(i)] = not isinstance(tabs.currentWidget(), QLabel)
+        tabs.setCurrentIndex(0)
+        self.pump()
+        return out
+
+    def send(self, text):
+        self.studio.message.setPlainText(text)
+        self.studio.send_message()
+        self.pump(10)
+        return getattr(self.studio, 'task_dialogue_turn_id', None)
+
+    def busy(self):
+        from project_operation_guard import project_operation_busy
+        try:
+            return bool(project_operation_busy(self.studio))
+        except Exception:
+            return False
+
+    def wait_turn(self, pid, turn, timeout):
+        def settled():
+            state = self.L.turn_state(self.db, pid, turn) if turn else None
+            return state in ('resolved', 'failed') and not self.busy()
+        ok = self.wait(settled, timeout, step=0.5)
+        return ok, (self.L.turn_state(self.db, pid, turn) if turn else None)
+
+    # ------------------------------------------------------------ сессия 1
+    def run_main(self):
+        s = self
+        s.state.setdefault('ok', {})
+        s.state['ok']['preflight'] = True
+
+        s.step('launch', s.launch, needs=('preflight',))
+        s.step('mode', s.mode)
+        s.step('strategy', s.strategy, needs=('project',))
+        s.step('plan', s.plan, needs=('project',))
+        s.step('content_plan', s.content_plan, needs=('project',))
+        s.step('tasks_doc', s.tasks_doc, needs=('project',))
+        s.step('photo_color', s.photo_color, needs=('project',))
+        s.step('photo_remove', s.photo_remove, needs=('project',))
+        s.step('photo_kie', s.photo_kie, needs=('project',))
+        s.step('voice', s.voice, needs=('project',))
+        s.step('video', s.video, needs=('project',))
+        s.step('publications', s.publications, needs=('project',))
+        s.step('intake', self.intake)
+        s.step('advice', self.advice, needs=('project',))
+        self.close()
+
+
+    def launch(self, shots):
+        s = self
+        launcher = s.studio.launcher
+        from assistant_cloud import anthropic_key_present
+        s.cloud_ok = anthropic_key_present()
+        s.launch_boxes = None
+        s.studio.add_project()
+        s.wait(lambda: s.launch_boxes is not None, 30)
+        pid = s.studio.current_project
+        require(pid, 'проект не создался')
+        s.state['pid'] = pid
+        s.state.setdefault('ok', {})['project'] = True
+        s.save_state()
+        require(s.launch_boxes, 'после создания проекта не появилась карточка «Запуск проекта»')
+        require(s.cloud_ok, 'ключ Claude не найден — запуск не выполнялся (на локальной модели он занял бы часы)')
+        require(s.wait(lambda: launcher.active, 60), 'запуск проекта не стартовал после «Выполнить всё»')
+        shots.append(s.shot('launch_start'))
+        answered = {}
+        started = time.time()
+        timings = {}
+        last = 0
+        while launcher.active and time.time() - started < LAUNCH_TIMEOUT:
+            s.pump(5, 0.02)
+            if launcher.index != last:
+                timings[s.L.STEPS[last][0]] = round(time.time() - started)
+                last = launcher.index
+            if launcher.waiting and answered.get(launcher.index, 0) < 2 and not s.busy():
+                answered[launcher.index] = answered.get(launcher.index, 0) + 1
+                s.send(CLARIFY_ANSWER)
+            time.sleep(0.2)
+        if not launcher.active and last < len(s.L.STEPS):
+            timings.setdefault(s.L.STEPS[min(last, len(s.L.STEPS) - 1)][0], round(time.time() - started))
+        shots.append(s.shot('launch_done'))
+        produced = {}
+        for key, _title, kind, _msg in s.L.STEPS:
+            docs = s.docs(pid, kind)
+            if kind == 'tasks':
+                docs = [d for d in docs if d[1] != s.L.TASKS_DOCUMENT_TITLE]
+            if docs:
+                produced[key] = docs[-1][0]
+        s.state['docs'] = produced
+        s.save_state()
+        details = {'документы': {k: s.db.execute('SELECT title,length(content) FROM manager_documents WHERE id=?',
+                                                  (v,)).fetchone() for k, v in produced.items()},
+                   'время шагов, с': timings, 'всего, мин': round((time.time() - started) / 60, 1),
+                   'уточнения ассистента': sum(answered.values()), 'стоимость в карточке': s.launch_cost,
+                   'последние строки чата': s.chat[-12:]}
+        require(not launcher.active, f'запуск не закончился за {LAUNCH_TIMEOUT // 60} мин')
+        missing = [t for k, t, _kind, _m in s.L.STEPS if k not in produced]
+        if missing:
+            err = StepFailed('не созданы: ' + ', '.join(missing))
+            err.details = details
+            raise err
+        return details
+
+    def mode(self, shots):
+        s = self
+        from ai_mode_panel import current_mode
+        pid = s.state.get('pid')
+        text = s.studio.ai_mode.text()
+        code = current_mode(s.db, pid).code if pid else None
+        details = {'кнопка': text, 'режим': code, 'стоимость в карточке': s.launch_cost}
+        if code != 'cloud':
+            details['_status'] = 'fail'
+            details['_note'] = ('ассистент работал не на Claude: ' + text +
+                                ('. Ключ Claude не найден — сохраните его через кнопку режима.'
+                                 if code == 'no_key' else ''))
+        return details
+
+    def strategy(self, shots):
+        s = self
+        doc = s.doc('strategy')
+        s.open_doc('strategy', doc)
+        views = s.view_tabs()
+        content = s.studio.document_editor.toPlainText()
+        shots.append(s.shot('strategy'))
+        s.studio.save_manager_document(doc_id_override=doc, title_override=None,
+                                       content_override=content.rstrip() + '\n\n' + EDIT_MARK + '\n')
+        s.pump(10)
+        saved = s.db.execute('SELECT content FROM manager_documents WHERE id=?', (doc,)).fetchone()[0]
+        s.state['strategy_sha'] = sha(saved)
+        s.save_state()
+        plan_doc = s.state['docs'].get('plans')
+        stale = None
+        if plan_doc:
+            s.open_doc('plans', plan_doc)
+            stale = not s.studio.linked_docs.bar.isHidden()
+            shots.append(s.shot('plan_stale'))
+        details = {'символов': len(content), 'виды': views, 'правка сохранена': EDIT_MARK in saved,
+                   'план помечен «устарел»': stale}
+        empty_views(details, views)
+        require(EDIT_MARK in saved, 'правка владельца не сохранилась')
+        require(any(views.values()), 'все виды документа пустые')
+        require(stale, 'после правки стратегии план не помечен как устаревший')
+        return details
+
+    def plan(self, shots):
+        s = self
+        doc = s.doc('plans')
+        s.open_doc('plans', doc)
+        s.studio.document_views.setCurrentIndex(s.studio.document_views.indexOf(s.studio.diagram_view))
+        s.pump(10)
+        scene = s.studio.diagram_view.scene()
+        nodes = len(scene.items()) if scene else 0
+        shots.append(s.shot('plan_flowchart'))
+        views = s.view_tabs()
+        require(nodes > 3, 'блок-схема пустая')
+        require(any(views.values()), 'все виды документа пустые')
+        return empty_views({'элементов блок-схемы': nodes, 'виды': views}, views)
+
+    def content_plan(self, shots):
+        s = self
+        from publication_posts import plan_posts
+        pid, doc = s.state['pid'], s.doc('calendar')
+        s.open_doc('calendar', doc)
+        views = s.view_tabs()
+        shots.append(s.shot('content_plan'))
+        posts = plan_posts(s.db, pid, doc)
+        with_caption = sum(1 for p in posts if len(p.caption.strip()) > 20)
+        with_tags = sum(1 for p in posts if p.hashtags)
+        brand = sum(1 for p in posts if all(t in ' '.join(p.hashtags).lower() for t in BRAND_TAGS))
+        details = {'постов': len(posts), 'с подписью': with_caption, 'с хэштегами': with_tags,
+                   'с фирменными хэштегами': brand, 'форматы': sorted({p.format for p in posts}), 'виды': views,
+                   'пример': (posts[0].topic, posts[0].caption[:300], posts[0].hashtags) if posts else None}
+        require(len(posts) >= 5, f'в контент-плане {len(posts)} постов, ожидалось не меньше 5')
+        require(with_caption == len(posts), 'не у всех постов есть подпись')
+        require(any(views.values()), 'все виды документа пустые')
+        if with_tags < len(posts) or brand < len(posts):
+            details['_status'] = 'warn'
+            details['_note'] = 'хэштеги или фирменный набор есть не у всех постов'
+        return empty_views(details, views)
+
+    def tasks_doc(self, shots):
+        s = self
+        doc = s.doc('tasks')
+        s.open_doc('tasks', doc)
+        views = s.view_tabs()
+        shots.append(s.shot('tasks'))
+        require(views.get('Доска задач'), 'доска задач пустая')
+        details = {'виды': views}
+        if 'Раскадровка' not in views:
+            details['_status'] = 'warn'
+            details['_note'] = 'в документе нет раскадровки кадров'
+        return details
+
+    # --- фото
+
+    def open_photo_tools(self, tab, prompt=''):
+        s = self
+        from photo_panel import open_tools
+        s.studio.show_section('content')
+        s.pump()
+        s.studio.source.show_file(str(s.media['photo']))
+        s.studio.reference.show_file(str(s.media['reference']))
+        s.pump()
+        dialog = open_tools(s.studio, models_dir=s.home / 'models', tab=tab, prompt=prompt)
+        s.pump(10)
+        return dialog
+
+    def wait_job(self, dialog, timeout):
+        s = self
+        return s.wait(lambda: dialog.job is None or not dialog.job.isRunning(), timeout)
+
+    def results_count(self):
+        s = self
+        return s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='result'",
+                            (s.state['pid'],)).fetchone()[0]
+
+    def photo_color(self, shots):
+        s = self
+        before = s.results_count()
+        d = s.open_photo_tools('color')
+        require(d.reference_path, 'эталон не подхватился в фото-инструментах')
+        d.use_reference.setChecked(True)
+        d.strength.setValue(80)
+        s.pump(10)
+        shots.append(s.shot('photo_color', d))
+        d.save_version()
+        s.pump(10)
+        d.reject()
+        s.pump()
+        after = s.results_count()
+        require(after > before, 'версия с цветом по эталону не сохранилась')
+        return {'версий в проекте': after}
+
+    def photo_remove(self, shots):
+        s = self
+        from PIL import Image, ImageDraw
+        from PySide6.QtGui import QImage
+        before = s.results_count()
+        d = s.open_photo_tools('remove')
+        engine = d.inpainter.engine()
+        w, h = d.canvas.photo.width(), d.canvas.photo.height()
+        box = [int(v * (w if i % 2 == 0 else h) / (960 if i % 2 == 0 else 720))
+               for i, v in enumerate(s.media['wire_box'])]
+        mask = Image.new('L', (w, h))
+        ImageDraw.Draw(mask).line((box[0] + 20, box[1] + 20, box[2] - 20, box[3] - 20), fill=255,
+                                  width=max(12, w // 40))
+        rgba = Image.new('RGBA', (w, h), (235, 40, 40, 0))
+        rgba.putalpha(mask)
+        buf = io.BytesIO()
+        rgba.save(buf, 'PNG')
+        d.canvas.mask = QImage.fromData(buf.getvalue(), 'PNG').convertToFormat(QImage.Format.Format_ARGB32)
+        started = time.time()
+        d.remove_object()
+        require(s.wait_job(d, 300), 'удаление объекта не закончилось за 5 минут')
+        seconds = round(time.time() - started, 1)
+        shots.append(s.shot('photo_remove', d))
+        removed = len(d.undo) > 0
+        status = d.status.text()
+        d.save_version()
+        s.pump(10)
+        d.reject()
+        s.pump()
+        require(removed, 'объект не удалён: ' + status)
+        require(s.results_count() > before, 'версия без объекта не сохранилась')
+        details = {'движок': engine, 'секунд': seconds}
+        if engine != 'lama':
+            details['_status'] = 'warn'
+            details['_note'] = 'LaMa нет, использован запасной OpenCV'
+        return details
+
+    def photo_kie(self, shots):
+        s = self
+        from cloud_credentials import get_api_key
+        if not get_api_key('kie'):
+            return {'_status': 'skip', '_note': 'ключ Kie не сохранён'}
+        before = s.results_count()
+        d = s.open_photo_tools('generative', KIE_PROMPT)
+        d.kie_prompt.setPlainText(KIE_PROMPT)
+        started = time.time()
+        d.run_kie()
+        require(s.wait_job(d, 600), 'Kie не ответил за 10 минут')
+        seconds = round(time.time() - started, 1)
+        shots.append(s.shot('photo_kie', d))
+        edited = len(d.undo) > 0
+        status = d.status.text()
+        d.save_version()
+        s.pump(10)
+        d.reject()
+        s.pump()
+        require(edited, 'Kie не вернул результат: ' + status)
+        require(s.results_count() > before, 'версия от Kie не сохранилась')
+        return {'секунд': seconds, 'запрос': KIE_PROMPT}
+
+    def video(self, shots):
+        s = self
+        pid = s.state['pid']
+        clip = make_video(s.run_dir / 'media', s.speech)
+        if clip is None:
+            return {'_status': 'skip', '_note': 'FFmpeg не найден'}
+        before = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                              (pid,)).fetchone()[0]
+        s.studio.show_section('content')
+        s.studio.source.show_file(str(clip))
+        s.pump()
+        s.card_choice = 'run'
+        started = time.time()
+        turn = s.send(VIDEO_REQUEST)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, TURN_TIMEOUT)
+        seconds = round(time.time() - started, 1)
+        shots.append(s.shot('video'))
+        rows = [r[0] for r in s.db.execute(
+            "SELECT path FROM project_files WHERE project_id=? AND kind='video' ORDER BY rowid", (pid,))]
+        new = rows[before:]
+        details = {'секунд': seconds, 'состояние хода': state, 'новые файлы': [Path(p).name for p in new],
+                   'чат': s.chat[-6:]}
+        require(new, 'обработанное видео не появилось')
+        out = Path(new[-1])
+        probe = shutil.which('ffprobe')
+        if probe and out.exists():
+            res = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                                  'stream=width,height:format=duration', '-of', 'json', str(out)],
+                                 capture_output=True, text=True, timeout=60)
+            meta = json.loads(res.stdout or '{}')
+            stream = (meta.get('streams') or [{}])[0]
+            width, height = stream.get('width'), stream.get('height')
+            duration = float((meta.get('format') or {}).get('duration') or 0)
+            details.update({'размер': f'{width}x{height}', 'длительность': round(duration, 1)})
+            require(width and height and abs(width / height - 9 / 16) < 0.02,
+                    f'кадр не 9:16, а {width}x{height}')
+            require(duration < 6.8, f'начало не обрезано: длительность {duration:.1f} с из 7')
+        srt = sorted(out.parent.glob('*.srt'))
+        details['субтитры'] = [p.name for p in srt]
+        if not srt:
+            details['_status'] = 'warn'
+            details['_note'] = 'файл субтитров .srt не найден рядом с видео'
+        s.state['video'] = str(out)
+        return details
+
+    def publications(self, shots):
+        s = self
+        s.studio.show_section('publishing')
+        s.pump(10)
+        panel = s.studio.pub_plan_panel
+        panel.load_plan()
+        s.pump(6)
+        linked = 0
+        for row in range(panel.table.rowCount()):
+            if linked >= 2:
+                break
+            panel.table.setCurrentCell(row, 0)
+            s.pump(6)
+            if panel.candidates.count():
+                panel.candidates.setCurrentRow(0)
+                panel.candidates.item(0).setSelected(True)
+                if panel.link_media():
+                    linked += 1
+        receipt = panel.build_package()
+        s.pump(6)
+        shots.append(s.shot('publications'))
+        require(receipt and Path(receipt.get('index', '')).is_file(), 'index.html пакета не создан')
+        folders = sorted(p for p in Path(receipt['folder']).iterdir() if p.is_dir())
+        caption = (folders[0] / 'caption.txt').read_text(encoding='utf-8') if folders else ''
+        panel.table.setCurrentCell(0, 0)
+        s.pump()
+        marked = panel.mark_published(date.today() - timedelta(days=4))
+        metrics = panel.enter_metrics({'reach': '820', 'likes': '64', 'saves': '12', 'comments': '5'})
+        s.state['package'] = receipt['folder']
+        details = {'привязано медиа': linked, 'постов в пакете': receipt.get('posts'),
+                   'без медиа': len(receipt.get('without_media') or []), 'папок': len(folders),
+                   'хэштеги в caption.txt': any(t in caption for t in BRAND_TAGS) or '#' in caption,
+                   'отметка «Опубликовано»': bool(marked), 'цифры сохранены': bool(metrics),
+                   'строк статистики': panel.stats.rowCount()}
+        require(linked >= 1, 'не удалось привязать медиа ни к одному посту')
+        require(folders and caption.strip(), 'в пакете нет папок постов с caption.txt')
+        require(marked and metrics, 'отметка «Опубликовано» или ввод цифр не сработали')
+        return details
+
+    def voice(self, shots):
+        s = self
+        import voice_engine as ve
+        from hardware_profile import select_profile
+        synth = ve.Synthesizer(s.home / 'voices')
+        if not synth.available():
+            return {'_status': 'skip', '_note': 'голос Piper не установлен'}
+        started = time.time()
+        samples, rate = synth.synthesize(VOICE_PHRASE)
+        tts_seconds = round(time.time() - started, 1)
+        s.speech = s.run_dir / 'media' / 'фраза.wav'
+        write_wav(s.speech, samples, rate)
+        transcriber = ve.Transcriber(select_profile)
+        started = time.time()
+        text = transcriber.transcribe(to_16k(samples, rate))
+        stt_seconds = round(time.time() - started, 1)
+        device = f'{transcriber.model_name} / {transcriber.device}'
+        transcriber.unload()
+        pid = s.state['pid']
+        before = s.db.execute('SELECT COUNT(*) FROM assistant_tasks WHERE project_id=?', (pid,)).fetchone()[0]
+        s.card_choice = 'save'
+        turn = s.send(text)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.card_choice = 'run'
+        tasks = [r[0] for r in s.db.execute(
+            'SELECT title FROM assistant_tasks WHERE project_id=? ORDER BY id', (pid,))][before:]
+        from project_rules import list_rules
+        rules = [r['text'] for r in list_rules(s.db, pid)]
+        shots.append(s.shot('voice'))
+        details = {'озвучка, с': tts_seconds, 'распознавание, с': stt_seconds, 'Whisper': device,
+                   'распознано': text, 'новые задачи': tasks, 'правила проекта': rules[-3:],
+                   'состояние хода': state}
+        require(any(k in text.lower() for k in VOICE_KEYWORDS), 'речь распознана неверно: ' + text)
+        require(tasks, 'из распознанной фразы не появилось задание в «Задачах»')
+        return details
+
+
+    def intake(self, shots):
+        s = self
+        appmod = s.appmod
+        pid = s.studio.core.projects.create(appmod.storage_base(), 'Аптека — приём (автотест)', 'Аптека',
+                                            '', appmod.now())
+        from assistant_cloud import set_cloud_consent
+        set_cloud_consent(s.db, pid, True)
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        s.state['intake_pid'] = pid
+        folder, archive = make_intake_folder(s.run_dir / 'media')
+        s.studio.show_section('overview')
+        s.pump()
+        dlg = s.studio.management.open_intake()
+        s.pump()
+        dlg._add([str(folder), str(archive)])
+        dlg.links_edit.setPlainText('https://apteka.example')
+        dlg.story_edit.setPlainText('Сеть из трёх аптек. Раньше вели сами, посты выходили редко, '
+                                    'лучше всего заходили советы фармацевта.')
+        started = time.time()
+        dlg.start_scan()
+        require(s.wait(lambda: dlg.pages.currentIndex() == 1, TURN_TIMEOUT), 'разбор материалов не закончился')
+        scan_seconds = round(time.time() - started, 1)
+        rows = dlg.table.rowCount()
+        gaps = dlg.gaps_view.toPlainText()
+        shots.append(s.shot('intake_review', dlg))
+        result = dlg.apply()
+        s.pump(10)
+        docs = s.db.execute('SELECT kind,title FROM manager_documents WHERE project_id=? ORDER BY kind,title',
+                            (pid,)).fetchall()
+        report = [t for k, t in docs if t == 'Отчёт о приёме проекта']
+        originals = sorted(p.name for p in folder.rglob('*') if p.is_file())
+        details = {'итог': {k: (len(v) if isinstance(v, list) else v) for k, v in (result or {}).items()
+                         if k != 'report'},
+                   'разбор, с': scan_seconds, 'строк в таблице': rows, 'пробелы': gaps[:600],
+                   'документы': docs, 'оригиналы не тронуты': len(originals) == 5}
+        require(rows >= 5, f'в таблице разбора {rows} строк из 6 материалов')
+        require(report, 'нет «Отчёта о приёме проекта»')
+        require(len(originals) == 5, 'оригиналы изменены')
+        return details
+
+    def advice(self, shots):
+        s = self
+        pid = s.state['pid']
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        s.studio.show_section('overview')
+        s.pump(10)
+        m = s.studio.management
+        items = m.refresh()
+        sent = m.check_reminders()
+        shots.append(s.shot('advice'))
+        details = {'советы': [f'{a.level}: {a.text}' for a in items][:6], 'уведомлений отправлено': len(sent)}
+        require(items, 'панель «Что дальше» пустая')
+        if not sent:
+            details['_note'] = 'срочных пунктов нет — уведомление Windows не требовалось'
+        return details
+
+    def close(self):
+        try:
+            self.studio.close()
+        except Exception:
+            pass
+        self.pump(10)
+
+    # ------------------------------------------------------------ сессия 2
+    def run_restart(self):
+        s = self
+
+        def restart(shots):
+            pid = s.state.get('pid')
+            require(pid, 'проект первой сессии не создан')
+            projects = [r[0] for r in s.db.execute('SELECT id FROM projects')]
+            require(pid in projects, 'после перезапуска проекта нет в списке')
+            s.studio.refresh_projects(pid)
+            s.pump(10)
+            docs = {k: s.db.execute('SELECT content FROM manager_documents WHERE id=?', (v,)).fetchone()
+                    for k, v in (s.state.get('docs') or {}).items()}
+            missing = [k for k, v in docs.items() if not v]
+            strategy_ok = (s.state.get('strategy_sha') is None or
+                           sha((docs.get('strategy') or [''])[0]) == s.state['strategy_sha'])
+            files = s.db.execute('SELECT COUNT(*) FROM project_files WHERE project_id=?', (pid,)).fetchone()[0]
+            package = s.state.get('package')
+            shots.append(s.shot('restart'))
+            details = {'документов': len(docs) - len(missing), 'файлов проекта': files,
+                       'правка стратегии на месте': strategy_ok,
+                       'пакет на месте': bool(package and Path(package).is_dir())}
+            require(not missing, 'после перезапуска нет документов: ' + ', '.join(missing))
+            require(strategy_ok, 'правка стратегии потерялась после перезапуска')
+            if not docs:
+                details['_status'] = 'warn'
+                details['_note'] = 'документов запуска нет — проверен только проект и его файлы'
+            return details
+
+        def local(shots):
+            models = _ollama_models() or []
+            if not models:
+                return {'_status': 'skip', '_note': 'Ollama не запущена — запасной режим не проверить'}
+            appmod = s.appmod
+            pid = s.studio.core.projects.create(appmod.storage_base(), 'Аптека — локально (автотест)', 'Аптека',
+                                                PROJECT_DESCRIPTION, appmod.now())
+            from assistant_cloud import set_cloud_consent
+            set_cloud_consent(s.db, pid, False)
+            s.studio.refresh_projects(pid)
+            s.pump(10)
+            label = s.studio.ai_mode.text()
+            started = time.time()
+            turn = s.send(LOCAL_REQUEST)
+            ok, state = s.wait_turn(pid, turn, LOCAL_TIMEOUT)
+            seconds = round(time.time() - started)
+            docs = s.docs(pid, 'strategy')
+            shots.append(s.shot('local'))
+            details = {'кнопка': label, 'модели Ollama': models, 'секунд': seconds, 'состояние хода': state,
+                       'документ': (docs[-1][1], len(docs[-1][2])) if docs else None, 'чат': s.chat[-6:]}
+            require(ok, f'локальный ход не закончился за {LOCAL_TIMEOUT // 60} мин')
+            require(docs, 'стратегия на локальной модели не создана')
+            return details
+
+        s.step('restart', restart)
+        if not s.args.skip_local:
+            s.step('local', local)
+        self.close()
+
+
+def run_session(args):
+    session = Session(args)
+    session.boot()
+    if args.session == 1:
+        session.run_main()
+    else:
+        session.run_restart()
+    return 0
+
+
+# ------------------------------------------------------------------ отчёт
+
+STATUS_RU = {'pass': ('✅', 'пройдено'), 'fail': ('❌', 'ошибка'), 'warn': ('⚠️', 'с замечанием'),
+             'skip': ('⏭', 'пропущено'), 'missing': ('❔', 'не выполнялось')}
+
+
+def _fmt(value):
+    if isinstance(value, dict):
+        return '<ul>' + ''.join(f'<li><b>{html.escape(str(k))}:</b> {_fmt(v)}</li>' for k, v in value.items()) + '</ul>'
+    if isinstance(value, (list, tuple)):
+        if value and all(not isinstance(v, (dict, list, tuple)) for v in value) and len(value) <= 8 \
+                and sum(len(str(v)) for v in value) < 200:
+            return html.escape(', '.join(str(v) for v in value))
+        return '<ul>' + ''.join(f'<li>{_fmt(v)}</li>' for v in value) + '</ul>'
+    if isinstance(value, bool):
+        return 'да' if value else 'нет'
+    text = html.escape(str(value))
+    return f'<pre>{text}</pre>' if '\n' in text or len(text) > 160 else text
+
+
+def summary(rows: dict) -> dict:
+    required = [key for key, num, _ in STEPS if num not in ('доп.', '0')]
+    counts = {}
+    for key, *_ in STEPS:
+        status = rows.get(key, {}).get('status', 'missing')
+        counts[status] = counts.get(status, 0) + 1
+    failed = [key for key in required if rows.get(key, {}).get('status') in ('fail', 'missing', None)]
+    return {'counts': counts, 'failed_required': failed, 'ready': not failed}
+
+
+def documents_html(run_dir: Path, state: dict) -> str:
+    import sqlite3
+    db_path = run_dir / 'root' / 'studio.sqlite3'
+    if not db_path.exists() or not state.get('docs'):
+        return ''
+    try:
+        con = sqlite3.connect(str(db_path))
+        parts = []
+        for key, doc in state['docs'].items():
+            row = con.execute('SELECT title,content FROM manager_documents WHERE id=?', (doc,)).fetchone()
+            if row:
+                parts.append(f'<details><summary>{html.escape(row[0])} ({len(row[1])} симв.)</summary>'
+                             f'<pre>{html.escape(row[1])}</pre></details>')
+        con.close()
+        return '<h2>Документы проекта</h2>' + ''.join(parts)
+    except Exception as exc:
+        return f'<p>Документы не прочитаны: {html.escape(str(exc))}</p>'
+
+
+def write_report(run_dir: Path) -> Path:
+    rows = Results(run_dir / 'results.jsonl').read()
+    state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8')) if (run_dir / 'state.json').exists() else {}
+    info = state.get('preflight', {})
+    total = summary(rows)
+    verdict = ('Все обязательные пункты пройдены — можно выпускать 1.0 после ручных пунктов ниже.'
+               if total['ready'] else
+               'Есть непройденные пункты: ' + ', '.join(TITLES[k][1] for k in total['failed_required']))
+    out = ['<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Автотест AI SMM Manager</title>',
+           '<style>body{font:14px/1.45 Segoe UI,Arial,sans-serif;max-width:1100px;margin:24px auto;color:#1d2733}'
+           'table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5dbe3;padding:6px 8px;vertical-align:top}'
+           'th{background:#f1f4f8;text-align:left}.pass{background:#effaf1}.fail{background:#fdeeee}'
+           '.warn{background:#fff8e6}.skip,.missing{background:#f5f5f5}pre{white-space:pre-wrap;max-height:420px;'
+           'overflow:auto;background:#f7f9fb;padding:8px}img{max-width:520px;border:1px solid #ccd;margin:4px}'
+           '.v{font-size:18px;padding:12px;border-radius:8px}</style></head><body>',
+           f'<h1>Автотест AI SMM Manager {html.escape(str(info.get("version", "")))}</h1>',
+           f'<p>{datetime.now():%d.%m.%Y %H:%M} · папка: {html.escape(str(run_dir))}</p>',
+           f'<p class="v {"pass" if total["ready"] else "fail"}">{html.escape(verdict)}</p>',
+           '<table><tr><th>№</th><th>Пункт</th><th>Итог</th><th>Время</th><th>Подробности</th></tr>']
+    for key, num, title in STEPS:
+        row = rows.get(key, {'status': 'missing'})
+        icon, word = STATUS_RU.get(row['status'], ('?', row['status']))
+        extra = (f'<b>{html.escape(row.get("error", ""))}</b>' if row.get('error') else '') + _fmt(row.get('details') or {})
+        shots = ''.join(f'<a href="screens/{html.escape(n)}"><img src="screens/{html.escape(n)}"></a>'
+                        for n in row.get('shots') or [] if n)
+        out.append(f'<tr class="{row["status"]}"><td>{num}</td><td>{html.escape(title)}</td>'
+                   f'<td>{icon} {word}</td><td>{row.get("seconds", "")} с</td><td>{extra}{shots}</td></tr>')
+    out.append('</table><h2>Проверьте сами (2 минуты)</h2><ol>')
+    out.extend(f'<li>{html.escape(m)}</li>' for m in MANUAL)
+    out.append('</ol>')
+    out.append(documents_html(run_dir, state))
+    out.append('<h2>Предпроверка</h2>' + _fmt(info))
+    out.append('<p>Отправка разработчику: файл <b>self_test_report.zip</b> в этой папке.</p></body></html>')
+    path = run_dir / 'report.html'
+    path.write_text('\n'.join(out), encoding='utf-8')
+    (run_dir / 'summary.json').write_text(json.dumps({'summary': total, 'rows': rows}, ensure_ascii=False,
+                                                     indent=2, default=str), encoding='utf-8')
+    return path
+
+
+SKIP_IN_ZIP = ('.onnx', '.mp4', '.mov', '.wav', '.bin', '.safetensors')
+
+
+def pack(run_dir: Path) -> Path:
+    """Отчёт, логи и база тестового проекта.  Ключей там нет: они только в диспетчере Windows."""
+    target = run_dir / 'self_test_report.zip'
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(run_dir.rglob('*')):
+            if not path.is_file() or path == target or path.suffix.lower() in SKIP_IN_ZIP:
+                continue
+            if path.stat().st_size > 15 * 1024 * 1024:
+                continue
+            z.write(path, path.relative_to(run_dir).as_posix())
+    return target
+
+
+# ------------------------------------------------------------------ оркестратор
+
+def _session_cmd(args, run_dir, session):
+    cmd = [sys.executable, str(Path(__file__).resolve()), '--session', str(session), '--run-dir', str(run_dir),
+           '--home', str(args.home)]
+    if args.skip_local:
+        cmd.append('--skip-local')
+    return cmd
+
+
+def run_child(cmd, env, log_path, timeout):
+    with log_path.open('a', encoding='utf-8') as log:
+        proc = subprocess.Popen(cmd, env=env, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding='utf-8', errors='replace')
+        end = time.time() + timeout
+        for line in proc.stdout:
+            log.write(line)
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if time.time() > end:
+                proc.kill()
+                log.write('\nОСТАНОВЛЕНО ПО ВРЕМЕНИ\n')
+                break
+        return proc.wait()
+
+
+def orchestrate(args) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+    home = Path(args.home)
+    run_dir = home / 'self_test' / datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+    (run_dir / 'root').mkdir(parents=True, exist_ok=True)
+    print('=' * 70 + '\nАвтотест AI SMM Manager\n' + '=' * 70, flush=True)
+    print('Тестовая папка (ваши проекты не трогаются):', run_dir, flush=True)
+    info = preflight(home)
+    print('\nПредпроверка:')
+    for key in ('version', 'claude_key', 'kie_key', 'hardware', 'profile', 'whisper', 'ffmpeg', 'ollama_models',
+                'lama', 'voice', 'faster_whisper', 'piper'):
+        print(f'  {key}: {info.get(key)}')
+    if not info.get('claude_key'):
+        print('\n!!! Ключ Claude не найден. Сохраните его: программа → кнопка режима в шапке чата → '
+              '«Ключи API и расходы…». Без ключа основная часть теста не пройдёт.')
+    print('\nПримерная стоимость прогона:', cost_estimate(info))
+    print('Время: 20–50 минут. Компьютер можно не трогать; окно программы будет работать само.')
+    if not args.yes:
+        answer = input('\nНачать? Введите Д и нажмите Enter: ').strip().lower()
+        if answer not in ('д', 'да', 'y', 'yes', 'l'):
+            print('Отменено, ничего не потрачено.')
+            return 1
+    info['downloads'] = [] if args.no_downloads else fetch_assets(home, info)
+    state = {'preflight': info, 'ok': {'preflight': True}}
+    (run_dir / 'state.json').write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+    Results(run_dir / 'results.jsonl').write('preflight', 'pass' if info.get('claude_key') else 'fail',
+                                             details=info, error='' if info.get('claude_key') else 'нет ключа Claude')
+    env = dict(os.environ, AI_SMM_TEST_ROOT=str(run_dir / 'root'), PYTHONIOENCODING='utf-8',
+               AI_SMM_SELF_TEST='1')
+    log = run_dir / 'session.log'
+    for session, timeout in ((1, 3 * 3600), (2, 3600)):
+        print(f'\n--- Сессия {session} {"(основная)" if session == 1 else "(перезапуск)"} ---', flush=True)
+        code = run_child(_session_cmd(args, run_dir, session), env, log, timeout)
+        if code != 0:
+            print(f'Сессия {session} завершилась с кодом {code}; подробности в session.log', flush=True)
+    for logs in (run_dir / 'root' / 'logs',):
+        if logs.is_dir():
+            shutil.copytree(logs, run_dir / 'app_logs', dirs_exist_ok=True)
+    report = write_report(run_dir)
+    archive = pack(run_dir)
+    total = summary(Results(run_dir / 'results.jsonl').read())
+    print('\n' + '=' * 70)
+    print('ИТОГ:', 'все обязательные пункты пройдены' if total['ready'] else
+          'не пройдено: ' + ', '.join(TITLES[k][1] for k in total['failed_required']))
+    print('Отчёт:', report)
+    print('Архив для разработчика:', archive)
+    if sys.platform == 'win32' and not args.no_open:
+        try:
+            os.startfile(str(report))  # noqa: S606 — открываем свой отчёт
+        except OSError:
+            pass
+    return 0 if total['ready'] else 3
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(description='Автономный тестер AI SMM Manager')
+    p.add_argument('--session', type=int, default=0)
+    p.add_argument('--run-dir')
+    p.add_argument('--home', default=str(real_home()))
+    p.add_argument('--yes', action='store_true', help='не спрашивать подтверждение')
+    p.add_argument('--skip-local', action='store_true', help='не проверять запасной локальный режим')
+    p.add_argument('--no-open', action='store_true', help='не открывать отчёт')
+    p.add_argument('--no-downloads', action='store_true', help='не скачивать LaMa и голос')
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse(argv)
+    if args.session:
+        return run_session(args)
+    return orchestrate(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
