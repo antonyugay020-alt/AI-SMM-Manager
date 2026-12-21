@@ -372,6 +372,14 @@ class Session:
         import faulthandler
         self._fault = open(self.run_dir / f'faulthandler_{self.args.session}.log', 'w', encoding='utf-8')
         faulthandler.enable(self._fault)
+        import crash_diagnostics as cd
+        self._diag = cd.DiagnosticLog(self.run_dir / f'diagnostics_{self.args.session}.log')
+        cd.install_error_hooks(self._diag, who='программа')
+        guarded = cd.install_console_guard(self._diag, who='программа')
+        self._heartbeat = cd.Heartbeat(
+            self.run_dir / f'heartbeat_{self.args.session}.json', who='программа',
+            extra=lambda: {'chat_lines': len(self.chat), 'last_chat': self.chat[-1][:200] if self.chat else ''}).start()
+        self._diag.write(f'сессия {self.args.session} запущена, pid {os.getpid()}; защита от сигналов: {guarded}')
         from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
         session = self
         QMessageBox.warning = staticmethod(lambda *a, **k: session._note('warning', a))
@@ -386,6 +394,7 @@ class Session:
             return QDialog.DialogCode.Accepted
         assistant_ui.TaskCardDialog.exec = card_exec
         self.qapp = QApplication.instance() or QApplication(sys.argv[:1])
+        cd.install_qt_message_log(self._diag)
         import app as appmod
         import project_launch as L
         self.appmod, self.L = appmod, L
@@ -481,6 +490,9 @@ class Session:
         started = time.time()
         self.messages.clear()
         shots = []
+        if getattr(self, '_heartbeat', None) is not None:
+            self._heartbeat.step = key
+            self._diag.write(f'шаг «{key}» начат')
         watchdog = self._arm_watchdog(key)
         try:
             details = fn(shots) or {}
@@ -1212,6 +1224,8 @@ def write_report(run_dir: Path) -> Path:
     out.extend(f'<li>{html.escape(m)}</li>' for m in MANUAL)
     out.append('</ol>')
     out.append(documents_html(run_dir, state))
+    if state.get('session_exits'):
+        out.append('<h2>Завершение сессий</h2>' + _fmt(state['session_exits']))
     out.append('<h2>Предпроверка</h2>' + _fmt(info))
     out.append('<p>Отправка разработчику: файл <b>self_test_report.zip</b> в этой папке.</p></body></html>')
     path = run_dir / 'report.html'
@@ -1247,10 +1261,22 @@ def _session_cmd(args, run_dir, session):
     return cmd
 
 
+def _save_exits(run_dir: Path, exits: list) -> None:
+    path = run_dir / 'state.json'
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        state = {}
+    state['session_exits'] = exits
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
 def run_child(cmd, env, log_path, timeout):
     with log_path.open('a', encoding='utf-8') as log:
+        import crash_diagnostics as cd
         proc = subprocess.Popen(cmd, env=env, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace')
+                                text=True, encoding='utf-8', errors='replace',
+                                creationflags=cd.child_creationflags())
         # The session may hang without printing anything: kill it on a timer,
         # not only when a new line arrives.
         import threading
@@ -1300,7 +1326,7 @@ def orchestrate(args) -> int:
         answer = input('\nНачать? Введите Д и нажмите Enter: ').strip().lower()
         if answer not in ('д', 'да', 'y', 'yes', 'l'):
             print('Отменено, ничего не потрачено.')
-            return 1
+            return 5
     info['downloads'] = [] if args.no_downloads else fetch_assets(home, info)
     state = {'preflight': info, 'ok': {'preflight': True}}
     (run_dir / 'state.json').write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -1309,16 +1335,34 @@ def orchestrate(args) -> int:
     env = dict(os.environ, AI_SMM_TEST_ROOT=str(run_dir / 'root'), PYTHONIOENCODING='utf-8',
                AI_SMM_SELF_TEST='1')
     log = run_dir / 'session.log'
+    import crash_diagnostics as cd
+    diag = cd.DiagnosticLog(run_dir / 'diagnostics_parent.log')
+    cd.install_error_hooks(diag, who='автотест')
+    cd.install_console_guard(diag, who='автотест')
+    beat = cd.Heartbeat(run_dir / 'heartbeat_parent.json', who='автотест').start()
+    exits = []
     for session, timeout in ((1, 3 * 3600), (2, 3600)):
         print(f'\n--- Сессия {session} {"(основная)" if session == 1 else "(перезапуск)"} ---', flush=True)
+        beat.step = f'сессия {session}'
+        diag.write(f'сессия {session} запускается')
         try:
             code = run_child(_session_cmd(args, run_dir, session), env, log, timeout)
         except Exception as exc:  # the report must still be written
             code = -1
             with log.open('a', encoding='utf-8') as out:
                 out.write(f'\nОШИБКА ЗАПУСКА СЕССИИ {session}: {type(exc).__name__}: {exc}\n')
+        verdict = cd.format_exit(code)
+        last = cd.read_heartbeat(run_dir / f'heartbeat_{session}.json')
+        exits.append({'session': session, 'code': code, 'verdict': verdict,
+                      'last_step': last.get('step'), 'last_heartbeat': last.get('time')})
+        diag.write(f'сессия {session} завершилась: {verdict}; последний шаг: {last.get("step")}, '
+                   f'последняя отметка: {last.get("time")}')
+        with log.open('a', encoding='utf-8') as out:
+            out.write(f'\nКОД ЗАВЕРШЕНИЯ СЕССИИ {session}: {verdict}\n')
         if code != 0:
-            print(f'Сессия {session} завершилась с кодом {code}; подробности в session.log', flush=True)
+            print(f'Сессия {session} завершилась: {verdict}; подробности в session.log', flush=True)
+    _save_exits(run_dir, exits)
+    beat.step = 'отчёт'
     for logs in (run_dir / 'root' / 'logs',):
         if logs.is_dir():
             shutil.copytree(logs, run_dir / 'app_logs', dirs_exist_ok=True)

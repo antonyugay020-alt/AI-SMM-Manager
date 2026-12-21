@@ -31,6 +31,8 @@ chcp 65001 >nul
 ".venv\Scripts\python.exe" owner_self_test.py %*
 set "TEST_EXIT=%ERRORLEVEL%"
 echo.
+echo Self-test exit code: %TEST_EXIT%
+if "%TEST_EXIT%"=="1" echo The self-test process was closed from outside or failed: no report. Send the run folder from Documents\AI SMM Studio\self_test.
 echo Self-test finished. The report opens automatically; press any key to close this window.
 pause
 exit /b %TEST_EXIT%
