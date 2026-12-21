@@ -197,14 +197,17 @@ class FinalTextApplicability(unittest.TestCase):
             return {'message':{'content':json.dumps({'decisions':{row['id']:{'action':'keep_artifact',
                 'remedy_target':'none','required_change':'','reason':'The alleged repetition is absent from the actual text.'}
                 for row in data['review_findings']}})}}
-        with patch.object(review,'review_text',side_effect=[self.verdict([initial]),self.verdict([source,editorial])]) as reviewer, \
+        # rc6/Q11: a remaining real finding gets a second (last) revision round.
+        with patch.object(review,'review_text',side_effect=[self.verdict([initial]),self.verdict([source,editorial]),
+                                                             self.verdict([source,editorial])]) as reviewer, \
              patch.object(review,'repair_text',return_value=self.revised) as repairer, \
              patch.object(review,'_reviewer_pool_is_prevalidated',return_value=True), \
              patch.object(review,'allocate_revision_roles',return_value=__import__('model_roles').RevisionRoles(
                  'writer','reviser',('source','r1','r2','r3'),'injected_role_assignment')), \
              patch.object(review,'request_chat',side_effect=wire):
             out=review.run_quality_cycle('Write.',{'action':'write','answer':self.original},{},model='writer',reviewer=reviewer,repairer=repairer)
-        self.assertEqual(out['action'],'write_blocked');self.assertEqual(reviewer.call_count,2)
+        self.assertEqual(out['action'],'write_blocked');self.assertEqual(reviewer.call_count,3)
+        self.assertEqual(repairer.call_count,2);self.assertEqual(out['quality_review']['revision_rounds'],2)
         self.assertEqual(out['quality_review']['issues'],[source]);self.assertTrue(out['quality_review']['checks']['format_and_tone'])
 
 

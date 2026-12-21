@@ -56,6 +56,7 @@ LOCAL_REQUEST = 'Сделай короткую стратегию продвиж
 
 LAUNCH_TIMEOUT = 50 * 60
 TURN_TIMEOUT = 15 * 60
+IDLE_FAIL_SECONDS = 20
 LOCAL_TIMEOUT = 25 * 60
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
@@ -524,11 +525,26 @@ class Session:
             return False
 
     def wait_turn(self, pid, turn, timeout):
+        # Same rule as the project launcher: when the window is idle for a
+        # while and the turn is still "received/resolving", the execution
+        # ended with an error (the error is in the chat) — do not wait more.
+        idle = {'since': None}
+
         def settled():
             state = self.L.turn_state(self.db, pid, turn) if turn else None
-            return state in ('resolved', 'failed') and not self.busy()
+            if self.busy():
+                idle['since'] = None
+                return False
+            if state in ('resolved', 'failed'):
+                return True
+            if idle['since'] is None:
+                idle['since'] = time.time()
+            return time.time() - idle['since'] >= IDLE_FAIL_SECONDS
         ok = self.wait(settled, timeout, step=0.5)
-        return ok, (self.L.turn_state(self.db, pid, turn) if turn else None)
+        state = self.L.turn_state(self.db, pid, turn) if turn else None
+        if ok and state not in ('resolved', 'failed'):
+            state = 'failed'
+        return ok, state
 
     # ------------------------------------------------------------ сессия 1
     def run_main(self):
@@ -803,7 +819,7 @@ class Session:
         pid = s.state['pid']
         clip = make_video(s.run_dir / 'media', s.speech)
         if clip is None:
-            return {'_status': 'skip', '_note': 'FFmpeg не найден'}
+            return {'_status': 'skip', '_note': 'FFmpeg не найден. Установите: winget install --id Gyan.FFmpeg -e, затем запустите автотест снова'}
         before = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
                               (pid,)).fetchone()[0]
         s.studio.show_section('content')
@@ -1035,6 +1051,11 @@ class Session:
             details = {'кнопка': label, 'модели Ollama': models, 'секунд': seconds, 'состояние хода': state,
                        'документ': (docs[-1][1], len(docs[-1][2])) if docs else None, 'чат': s.chat[-6:]}
             require(ok, f'локальный ход не закончился за {LOCAL_TIMEOUT // 60} мин')
+            if not docs and any('модель-редактор' in str(m) for m in s.chat[-6:]):
+                details['_status'] = 'warn'
+                details['_note'] = ('для проверки текста без облака нужна вторая локальная модель другого '
+                                    'семейства: выполните  ollama pull gemma3:4b  и запустите автотест снова')
+                return details
             require(docs, 'стратегия на локальной модели не создана')
             return details
 
