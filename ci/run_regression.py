@@ -80,7 +80,10 @@ def execute(shards: int, index: int, timeout: int, out: Path):
         print(json.dumps(report,indent=2,ensure_ascii=False))
         if log.exists():
             print('Last test-log lines:')
-            print('\n'.join(log.read_text(encoding='utf-8',errors='replace').splitlines()[-12:]))
+            tail='\n'.join(log.read_text(encoding='utf-8',errors='replace').splitlines()[-12:])
+            # A Windows console (cp1252) cannot print Cyrillic test output.
+            enc=getattr(sys.stdout,'encoding',None) or 'utf-8'
+            print(tail.encode(enc,errors='replace').decode(enc,errors='replace'))
     return 0 if report['status']=='PASS' else 2
 
 

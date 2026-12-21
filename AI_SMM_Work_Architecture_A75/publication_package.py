@@ -64,7 +64,7 @@ def _long(path) -> Path:
     path = Path(path)
     if os.name != 'nt':
         return path
-    text = str(path.resolve())
+    text = os.path.abspath(str(path))  # lexical: no 8.3 expansion, no MAX_PATH call
     if text.startswith('\\\\?\\'):
         return Path(text)
     if text.startswith('\\\\'):
@@ -83,7 +83,7 @@ def build(project_root, posts, link_map, *, project_name='', plan_title='', publ
     if not posts:
         raise ValueError('В контент-плане нет постов для пакета')
     now = now or datetime.now()
-    root = Path(project_root).resolve() / PACKAGE_FOLDER
+    root = Path(os.path.abspath(str(project_root))) / PACKAGE_FOLDER
     _long(root).mkdir(parents=True, exist_ok=True)
     stamp = now.strftime('%Y-%m-%d_%H-%M-%S')
     label = safe_part(plan_title, 20)

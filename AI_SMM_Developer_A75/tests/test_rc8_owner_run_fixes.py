@@ -153,7 +153,7 @@ class PackagePathTest(unittest.TestCase):
             deep = Path(tmp, *(['папка-проекта-длинная'] * 6))
             posts = pp.read_posts('d', CALENDAR, day_one=date(2026, 12, 22))
             receipt = pk.build(deep, posts, {}, project_name='Аптека', plan_title='Контент-план — Аптека')
-            self.assertTrue(Path(receipt['index']).is_file())
+            self.assertTrue(pk._long(receipt['index']).is_file())
 
 
 GUI_SCRIPT = textwrap.dedent(r'''
