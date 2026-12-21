@@ -27,7 +27,7 @@ class ExitCodeTest(unittest.TestCase):
         self.assertIn('сторожем', cd.describe_exit(3))
 
     def test_posix_signal_and_format(self):
-        self.assertIn('SIGKILL', cd.describe_exit(-signal.SIGKILL))
+        self.assertIn('SIGTERM', cd.describe_exit(-signal.SIGTERM))
         self.assertTrue(cd.format_exit(-1073741819).startswith('-1073741819 (0xC0000005)'))
         self.assertEqual(cd.format_exit(None), 'процесс ещё не завершён')
 
@@ -79,7 +79,7 @@ class HooksTest(unittest.TestCase):
             import crash_diagnostics as cd
             log = cd.DiagnosticLog(Path(sys.argv[1]))
             print(cd.install_console_guard(log, who='автотест'), flush=True)
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)  # os.kill terminates the process on Windows
             time.sleep(0.2)
             print('alive', flush=True)
         ''')
