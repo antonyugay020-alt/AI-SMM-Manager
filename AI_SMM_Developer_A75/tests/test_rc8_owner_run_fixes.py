@@ -253,3 +253,75 @@ class LocalUnreviewedDraftTest(unittest.TestCase):
         self.assertFalse(is_local_author('gemma4:cloud'))
         self.assertFalse(is_local_author('anthropic/claude-sonnet-5-5'))
         self.assertFalse(reviewer_unavailable(ValueError('Сеть недоступна')))
+
+
+class OutageBackoffTest(unittest.TestCase):
+    """rc9: Kie returned HTTP 500 for about 4 minutes; content calls wait it out."""
+
+    def _run(self, outcomes, **kw):
+        calls = []
+
+        def fake(provider, model_id, messages, timeout, api_key, temperature, response_format=None, route='direct'):
+            calls.append(route)
+            result = outcomes[len(calls) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result, {}
+        with mock.patch.object(tp, '_chat_request', fake), \
+                mock.patch('claude_route._key', lambda provider, environ=None: {'kie': 'K'}.get(provider, '')), \
+                mock.patch.object(tp.time, 'sleep') as sleep:
+            text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}], environ={}, **kw)
+        return text, calls, sleep
+
+    def test_long_outage_is_waited_out(self):
+        err = lambda: ProviderHTTPError('anthropic API', 500)
+        text, calls, sleep = self._run([err(), err(), err(), 'ок'])
+        self.assertEqual(text['message']['content'], 'ок')
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(tp.KIE_OUTAGE_PAUSES))
+
+    def test_gives_up_after_the_schedule(self):
+        err = lambda: ProviderHTTPError('anthropic API', 500)
+        with self.assertRaises(ProviderHTTPError):
+            self._run([err(), err(), err(), err()])
+
+    def test_chat_uses_a_short_schedule(self):
+        err = lambda: ProviderHTTPError('anthropic API', 500)
+        with self.assertRaises(ProviderHTTPError):
+            self._run([err(), err()], outage_pauses=(10.0,))
+
+
+class LaunchOutageRetryTest(unittest.TestCase):
+    def test_outage_step_is_retried_once_then_stops(self):
+        import project_launch as L
+        from test_rc2_project_launch import FakeStudio
+        s = FakeStudio()
+        launcher = L.ProjectLauncher(s)
+        launcher._start_timer = lambda: None
+        launcher.start('p1', L.build_steps(('strategy', 'plans')))
+        s.last_task_error = 'anthropic: API HTTP 500 (api_error); запрос не завершён'
+        s.finish('failed')
+        launcher.poll()
+        self.assertTrue(launcher.active)
+        self.assertIn('будет повторён', s.chat[-1][1])
+        sent = len(s.sent)
+        launcher.poll()                      # пауза ещё идёт
+        self.assertEqual(len(s.sent), sent)
+        launcher.retry_at = 0                # пауза прошла
+        launcher.poll()
+        self.assertEqual(len(s.sent), sent + 1)
+        s.finish('failed')
+        launcher.poll()                      # второй сбой того же шага — остановка
+        self.assertFalse(launcher.active)
+
+    def test_other_failures_still_stop_at_once(self):
+        import project_launch as L
+        from test_rc2_project_launch import FakeStudio
+        s = FakeStudio()
+        launcher = L.ProjectLauncher(s)
+        launcher._start_timer = lambda: None
+        launcher.start('p1', L.build_steps(('strategy',)))
+        s.last_task_error = 'Не задан ключ Claude'
+        s.finish('failed')
+        launcher.poll()
+        self.assertFalse(launcher.active)
