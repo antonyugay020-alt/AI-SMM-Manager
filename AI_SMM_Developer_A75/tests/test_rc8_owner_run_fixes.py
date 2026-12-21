@@ -325,3 +325,36 @@ class LaunchOutageRetryTest(unittest.TestCase):
         s.finish('failed')
         launcher.poll()
         self.assertFalse(launcher.active)
+
+
+class Rc10OwnerRunTest(unittest.TestCase):
+    """Owner rc9 run: a paraphrased fiction quote stopped the strategy; the model inverted a trim."""
+
+    def test_model_trim_that_contradicts_the_request_is_corrected(self):
+        raw = [{'tool': 'video_crop', 'aspect': '9:16'}, {'tool': 'video_trim', 'start': 0.0, 'end': 1.0},
+               {'tool': 'video_subtitles'}]
+        plan = mc.plan_for('Сделай это видео 9:16, обрежь первую секунду и добавь субтитры', 'video', raw)
+        trim = [s for s in plan.steps if s.tool == 'video_trim'][0]
+        self.assertEqual((trim.start, trim.end), (1.0, None))
+        keep = mc.plan_for('оставь первые 5 секунд', 'video', [{'tool': 'video_trim', 'start': 0.0, 'end': 5.0}])
+        self.assertEqual((keep.steps[0].start, keep.steps[0].end), (0.0, 5.0))
+
+    def test_unbindable_fiction_proposal_is_dropped_not_fatal(self):
+        import agent_runtime, generic_text_review, text_workflow
+        seen = {}
+        draft = 'Стратегия. ' + 'Цели и KPI по месяцам. ' * 6
+        proposal = {'mode': 'hypothetical', 'permission_quote': 'цитата, которой нет в задании'}
+
+        def cycle(request, initial, state, **kw):
+            seen['contract'] = initial.get('content_contract')
+            seen['proposed'] = state.get('proposed_content_contract')
+            return {'action': 'write', 'answer': initial['answer']}
+        with mock.patch.object(agent_runtime, 'route_text_intent', lambda *a, **k: {'action': 'write'}), \
+                mock.patch.object(agent_runtime, 'write_requested_artifact',
+                                  lambda *a, **k: {'action': 'write', 'answer': draft, 'content_contract': proposal}), \
+                mock.patch.object(generic_text_review, 'select_reviewer_models', lambda *a, **k: (None, [])), \
+                mock.patch.object(generic_text_review, 'run_quality_cycle', cycle):
+            result = text_workflow.run_text_task('Сделай стратегию на 3 месяца', {}, model='anthropic/claude-sonnet-5-5')
+        self.assertEqual(result['action'], 'write')
+        self.assertEqual(seen['contract'], {'mode': 'factual'})
+        self.assertIsNone(seen['proposed'])
