@@ -75,7 +75,7 @@ python release_guard.py verify-tree <распакованная_папка>
 ## Публикация кандидата
 
 Сборку выполняет `.github/workflows/release.yml` по тегу `v<версия>` (например,
-`v1.0-rc10`): тег должен совпадать с `version_info.APP_VERSION`, сначала проходит полная
+`v1.0-rc11`): тег должен совпадать с `version_info.APP_VERSION`, сначала проходит полная
 регрессия (`ci.yml`), затем `ci/build_candidate.py --release-name` собирает, проверяет и
 распаковывает ZIP, и он публикуется как pre-release вместе с `SHA256SUMS.txt` и
 чек-листом. Без локального git тот же выпуск запускается кнопкой: Actions →
