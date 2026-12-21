@@ -71,7 +71,8 @@ class AssistantController:
         cost = ''
         if models and models.get('cloud') and executes:
             from usage_ledger import estimate_prompt_cost
-            estimate = estimate_prompt_cost('anthropic', models['author'].split('/', 1)[1], 12000, 6000)
+            from claude_route import billing_provider
+            estimate = estimate_prompt_cost(billing_provider(), models['author'].split('/', 1)[1], 12000, 6000)
             cost = f'Оценка стоимости Claude: около ${estimate:.2f}' + (' + поиск в сети' if op == 'research' else '')
         dialog = TaskCardDialog(card, executes=executes, primary_title=tasks[0]['title'] if tasks else '',
                                 cost_text=cost, parent=self._parent())

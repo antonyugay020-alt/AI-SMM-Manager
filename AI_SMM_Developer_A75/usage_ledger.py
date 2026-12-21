@@ -18,6 +18,12 @@ TEXT_PRICES = {
     'anthropic/claude-opus-5-5': (4.00, 20.00),
     'anthropic/claude-sonnet-5-5': (2.00, 10.00),
     'anthropic/claude-haiku-5-5': (0.10, 0.50),
+    # The same Claude models billed by Kie (kie.ai/pricing, Dec 2026; checked
+    # against the credits Kie reported for real calls). A streamed reply carries
+    # no credit count, so these rates price it.
+    'kie/claude-opus-5-5': (1.60, 8.00),
+    'kie/claude-sonnet-5-5': (0.80, 4.00),
+    'kie/claude-haiku-5-5': (0.06, 0.30),
 }
 KIE_USD_PER_CREDIT = 0.005
 
@@ -77,13 +83,17 @@ def record_usage(provider, model, *, cost_usd=None, purpose='', **counts) -> dic
 
 
 def record_text_usage(provider, model_id, usage, purpose='') -> dict | None:
-    if not isinstance(usage, dict) or provider not in ('anthropic', 'openai'):
+    if not isinstance(usage, dict) or provider not in ('anthropic', 'openai', 'kie'):
         return None
     inp = int(usage.get('input_tokens') or usage.get('prompt_tokens') or 0)
     out = int(usage.get('output_tokens') or usage.get('completion_tokens') or 0)
+    credits = usage.get('credits')
+    if isinstance(credits, (int, float)) and not isinstance(credits, bool):
+        cost = credits_to_usd(credits)   # Kie's own count, exact
+    else:
+        cost = estimate_text_cost(provider, model_id, inp, out)
     return record_usage(provider, model_id, purpose=purpose, input_tokens=inp,
-                        output_tokens=out,
-                        cost_usd=estimate_text_cost(provider, model_id, inp, out))
+                        output_tokens=out, cost_usd=cost)
 
 
 def entries(month: str | None = None) -> list[dict]:

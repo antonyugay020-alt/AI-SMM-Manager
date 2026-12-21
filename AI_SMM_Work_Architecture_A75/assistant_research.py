@@ -40,21 +40,22 @@ def _sources(content):
 
 def research(question, project, *, model='claude-sonnet-5-5', rules=(), api_key=None, timeout=300):
     """Return {'text', 'sources', 'searches', 'cost_usd'}; raises provider errors."""
-    from cloud_credentials import get_api_key
-    key = api_key or get_api_key('anthropic')
+    from claude_route import claude_credentials, final_message
+    route, key = ('direct', api_key) if api_key else claude_credentials()
     if not key:
-        raise RuntimeError('Не задан ключ Anthropic; поиск в сети недоступен')
+        raise RuntimeError('Не задан ключ Claude (Kie или Anthropic); поиск в сети недоступен')
     brief = [f"Проект: {project.get('name', '')}", f"Сфера: {project.get('category', '')}"]
     if project.get('description'):
         brief.append('Описание: ' + str(project['description'])[:3000])
     if rules:
         brief.append('Правила проекта:\n' + '\n'.join('— ' + str(r) for r in rules))
     messages = [{'role': 'user', 'content': '\n'.join(brief) + '\n\nВопрос владельца: ' + str(question)}]
-    client = _make_anthropic_client(key, timeout)
+    client = _make_anthropic_client(key, timeout, route)
     params = {'model': model, 'max_tokens': 16000, 'system': SYSTEM, 'tools': [WEB_SEARCH_TOOL]}
     try:
-        response = client.beta.messages.create(betas=['server-side-fallback-2026-07-01'],
-                                               fallbacks='default', messages=messages, **params)
+        # Streamed: Kie cuts a non-streamed reply off after about a minute.
+        response = final_message(client.beta.messages, betas=['server-side-fallback-2026-07-01'],
+                                 fallbacks='default', messages=messages, **params)
         container = getattr(getattr(response, 'container', None), 'id', None)
         all_content = list(getattr(response, 'content', None) or [])
         searches = _search_count(response)
@@ -64,8 +65,8 @@ def research(question, project, *, model='claude-sonnet-5-5', rules=(), api_key=
                 break
             messages.append({'role': 'assistant', 'content': response.content})
             extra = {'container': container} if container else {}
-            response = client.beta.messages.create(betas=['server-side-fallback-2026-07-01'],
-                                                   fallbacks='default', messages=messages, **params, **extra)
+            response = final_message(client.beta.messages, betas=['server-side-fallback-2026-07-01'],
+                                     fallbacks='default', messages=messages, **params, **extra)
             container = getattr(getattr(response, 'container', None), 'id', None) or container
             all_content.extend(getattr(response, 'content', None) or [])
             searches += _search_count(response)
@@ -85,8 +86,11 @@ def research(question, project, *, model='claude-sonnet-5-5', rules=(), api_key=
     if not text:
         raise ValueError('Поиск не дал ответа')
     from usage_ledger import estimate_text_cost, record_usage
-    cost = (estimate_text_cost('anthropic', model, *tokens) or 0.0) + searches * WEB_SEARCH_USD
-    record_usage('anthropic', model, cost_usd=cost, purpose='поиск в сети',
+    # Kie bills web searches inside its token rate; the direct API charges per search.
+    provider = 'kie' if route == 'kie' else 'anthropic'
+    cost = (estimate_text_cost(provider, model, *tokens) or 0.0) + (
+        0.0 if route == 'kie' else searches * WEB_SEARCH_USD)
+    record_usage(provider, model, cost_usd=cost, purpose='поиск в сети',
                  input_tokens=tokens[0], output_tokens=tokens[1], web_searches=searches)
     return {'text': text, 'sources': _sources(all_content), 'searches': searches, 'cost_usd': round(cost, 4)}
 

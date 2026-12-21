@@ -17,10 +17,16 @@ RUN, SAVE, EDIT = 'run', 'save', 'edit'
 def ask_cloud_consent(parent, project_name) -> bool:
     box = QMessageBox(parent)
     box.setWindowTitle('Облачный ассистент Claude')
-    box.setText(f'Разрешить отправлять данные проекта «{project_name}» в Claude (Anthropic)?')
+    from claude_route import claude_route
+    via_kie = claude_route() == 'kie'
+    where = 'в Claude через сервис Kie.ai' if via_kie else 'в Claude (Anthropic)'
+    box.setText(f'Разрешить отправлять данные проекта «{project_name}» {where}?')
+    extra = (' Короткие задачи (хэштеги) и вторую проверку текстов выполняет GPT через тот же Kie.'
+             if via_kie else '')
     box.setInformativeText(
         'Claude понимает ваши сообщения, пишет тексты и ищет примеры в сети. В облако уходят '
-        'описание проекта, сообщения чата и тексты документов. Фото и видео не отправляются.\n\n'
+        'описание проекта, сообщения чата и тексты документов. Фото и видео не отправляются.'
+        + extra + '\n\n'
         'Если откажетесь, ассистент будет работать локально (qwen3:8b), без интернета и без расходов. '
         'Решение можно изменить в настройках проекта.')
     allow = box.addButton('Разрешить', QMessageBox.AcceptRole)

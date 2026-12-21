@@ -527,7 +527,7 @@ class PublicationPlanPanel(QWidget):
         if post is None or self.job is not None:
             return False
         models = self.models()
-        model = models['author'] if models.get('cloud') else models.get('author') or 'qwen3:8b'
+        model = (models.get('light') or models['author']) if models.get('cloud') else models.get('author') or 'qwen3:8b'
         brand = ht.brand_tags(self.db, self.pid)
         project = self.db.execute('SELECT name,category,description FROM projects WHERE id=?', (self.pid,)).fetchone()
         info = dict(zip(('name', 'category', 'description'), project or ('', '', '')))
@@ -548,7 +548,7 @@ class PublicationPlanPanel(QWidget):
                         {b.casefold() for b in brand}]
             combined = ht.combine(brand, [*existing, *picked])
             self.tags.setText(ht.format_tags(combined))
-            where = 'Claude' if models.get('cloud') else 'локальная модель'
+            where = ('GPT через Kie' if str(model).startswith('kie/') else 'Claude') if models.get('cloud') else 'локальная модель'
             self.studio.statusBar().showMessage(
                 f'{where}: подобрано {len(picked)} хэштег(ов). Проверьте и нажмите «Сохранить в план».', 8000)
 
@@ -753,7 +753,8 @@ class PublicationPlanPanel(QWidget):
             if not path:
                 return False
             from usage_ledger import estimate_text_cost
-            cost = estimate_text_cost('anthropic', pr.VISION_MODEL, 1800, 200)
+            from claude_route import billing_provider
+            cost = estimate_text_cost(billing_provider(), pr.VISION_MODEL, 1800, 200)
             price = f' Оценка стоимости около ${cost:.3f}.' if cost is not None else ''
             if QMessageBox.question(self, 'Цифры со скриншота',
                                     'Отправить скриншот в Claude (один платный запрос)?' + price,

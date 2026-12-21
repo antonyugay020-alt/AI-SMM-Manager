@@ -241,22 +241,24 @@ def metrics_from_response(text: str) -> dict:
 
 def metrics_from_screenshot(path, *, environ=None, client_factory=None, timeout=90) -> dict:
     """Read the figures from a statistics screenshot with Claude (one paid call)."""
-    from cloud_credentials import get_api_key
-    key = get_api_key('anthropic', environ=environ)
+    from claude_route import claude_credentials, final_message
+    route, key = claude_credentials(environ)
     if not key:
         raise RuntimeError('Нет ключа Claude: распознавание скриншота недоступно, введите цифры вручную')
     media_type, data = _image_payload(path)
     if client_factory is None:
-        from text_providers import _make_anthropic_client as client_factory
-    client = client_factory(key, timeout)
-    response = client.messages.create(model=VISION_MODEL, max_tokens=400, messages=[{
+        from text_providers import _make_anthropic_client
+        client = _make_anthropic_client(key, timeout, route)
+    else:
+        client = client_factory(key, timeout)
+    response = final_message(client.messages, model=VISION_MODEL, max_tokens=400, messages=[{
         'role': 'user', 'content': [
             {'type': 'image', 'source': {'type': 'base64', 'media_type': media_type, 'data': data}},
             {'type': 'text', 'text': SCREENSHOT_PROMPT}]}])
     try:
         from usage_ledger import record_text_usage
         usage = getattr(response, 'usage', None)
-        record_text_usage('anthropic', VISION_MODEL,
+        record_text_usage('kie' if route == 'kie' else 'anthropic', VISION_MODEL,
                           {k: getattr(usage, k) for k in ('input_tokens', 'output_tokens')
                            if isinstance(getattr(usage, k, None), int)})
     except Exception:
