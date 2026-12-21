@@ -247,7 +247,7 @@ class ProjectManagement:
         if self.tray is None and QSystemTrayIcon.isSystemTrayAvailable():
             icon = self.studio.windowIcon()
             if icon.isNull():
-                icon = self.studio.style().standardIcon(QStyle.SP_MessageBoxInformation)
+                icon = self.studio.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
             self.tray = QSystemTrayIcon(icon, self.studio)
             self.tray.setToolTip('AI SMM Manager')
             self.tray.messageClicked.connect(self._raise)

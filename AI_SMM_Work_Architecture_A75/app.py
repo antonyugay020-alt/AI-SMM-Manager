@@ -10,7 +10,7 @@ from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor, QDrag, QBrush
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout,
-    QWidget, QTabWidget, QGraphicsView, QGraphicsScene, QGraphicsRectItem, QCheckBox, QInputDialog, QSlider, QFrame, QPlainTextEdit, QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy, QMenu, QAbstractItemView, QScrollArea, QGridLayout)
+    QWidget, QTabWidget, QGraphicsView, QGraphicsScene, QGraphicsRectItem, QCheckBox, QInputDialog, QSlider, QFrame, QPlainTextEdit, QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy, QMenu, QAbstractItemView, QScrollArea, QGridLayout, QStyle)
 from PySide6.QtPrintSupport import QPrinter
 from PIL import Image, ImageEnhance, ImageOps, ImageStat
 
@@ -2149,7 +2149,7 @@ class Studio(QMainWindow):
                 if file.suffix.lower() in ('.png','.jpg','.jpeg','.webp'):
                     pix=QPixmap(str(file))
                     if not pix.isNull():item.setIcon(QIcon(pix.scaled(QSize(132,132),Qt.KeepAspectRatio,Qt.SmoothTransformation)))
-                else:item.setIcon(self.style().standardIcon(self.style().SP_MediaPlay))
+                else:item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
                 self.ready_media.addItem(item)
         rows=self.core.publication_queue.jobs(self.current_project)
         for jid,path,channel,mode,at,status in rows:
