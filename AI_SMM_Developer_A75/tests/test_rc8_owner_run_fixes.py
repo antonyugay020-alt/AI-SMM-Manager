@@ -209,3 +209,47 @@ class EditorStaysInStepTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LocalUnreviewedDraftTest(unittest.TestCase):
+    """Owner decision (rc8): local draft without a second reviewer is saved with a remark."""
+
+    def _run(self, model):
+        import agent_runtime, generic_text_review, text_workflow
+        from review_qualification import ReviewerQualificationUnavailable
+        def no_reviewers(*a, **k):
+            raise ReviewerQualificationUnavailable('Не найдена независимая модель-рецензент с подтверждёнными контрольными решениями', [])
+        draft = 'Стратегия на месяц.\n\n' + 'Рубрики, форматы и частота публикаций. ' * 5
+        patches = [
+            mock.patch.object(generic_text_review, 'select_reviewer_models', no_reviewers),
+            mock.patch.object(agent_runtime, 'route_text_intent', lambda *a, **k: {'action': 'write'}),
+            mock.patch.object(agent_runtime, 'write_requested_artifact',
+                              lambda *a, **k: {'action': 'write', 'instruction': 'x', 'answer': draft}),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return text_workflow.run_text_task('Сделай короткую стратегию продвижения на месяц', {}, model=model)
+
+    def test_local_author_draft_saved_with_unreviewed_remark(self):
+        from review_remarks import can_save_with_remarks, summarize, chat_note
+        from unreviewed_local import UNREVIEWED_REMARK
+        result = self._run('qwen3:8b')
+        self.assertEqual(result['action'], 'write_blocked')
+        self.assertTrue(result['unreviewed_local'])
+        self.assertTrue(can_save_with_remarks(result['answer'], result['quality_review']))
+        remarks = summarize(result['quality_review'])
+        self.assertEqual(remarks, [UNREVIEWED_REMARK])
+        self.assertIn('без независимой проверки', chat_note(remarks))
+        self.assertFalse(result['quality_review']['pass'])
+
+    def test_cloud_author_still_fails_without_reviewers(self):
+        with self.assertRaises(ValueError):
+            self._run('anthropic/claude-sonnet-5-5')
+
+    def test_local_detection(self):
+        from unreviewed_local import is_local_author, reviewer_unavailable
+        self.assertTrue(is_local_author('qwen3:8b'))
+        self.assertFalse(is_local_author('gemma4:cloud'))
+        self.assertFalse(is_local_author('anthropic/claude-sonnet-5-5'))
+        self.assertFalse(reviewer_unavailable(ValueError('Сеть недоступна')))

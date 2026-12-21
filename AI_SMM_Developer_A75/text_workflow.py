@@ -45,11 +45,23 @@ def _run_text_task(request, context, *, model, review_model, progress, planner,
         with ExitStack() as scopes:
             # Establish reviewer capacity before spending production author work.
             # Explicit injected planners/cycles remain offline test adapters.
+            unreviewed_reason=None
             if planner is None and quality_cycle is None:
                 from generic_text_review import select_reviewer_models, acceptance_model_pool
                 if progress:progress({'stage':'reviewer_qualification_started'})
-                _,eligible=select_reviewer_models(model,reserve_reviser=True,return_pool=True)
-                scopes.enter_context(acceptance_model_pool(eligible))
+                try:
+                    _,eligible=select_reviewer_models(model,reserve_reviser=True,return_pool=True)
+                except ValueError as exc:
+                    # Owner decision (rc8): a local author without a second
+                    # qualified reviewer still delivers its draft, saved with an
+                    # explicit "not checked" remark. Cloud authors fail as before.
+                    from unreviewed_local import is_local_author, reviewer_unavailable
+                    if not (is_local_author(model) and reviewer_unavailable(exc)):
+                        raise
+                    unreviewed_reason=str(exc)
+                    report('reviewer_unavailable_local_unreviewed',reason=unreviewed_reason[:220])
+                else:
+                    scopes.enter_context(acceptance_model_pool(eligible))
             pending = state.get('pending_text_candidate')
             if state.get('task_mode') == 'resume' and isinstance(pending, dict) and pending.get('draft'):
                 import hashlib
@@ -78,7 +90,11 @@ def _run_text_task(request, context, *, model, review_model, progress, planner,
                 permission=bind_creative_permission(request,initial.get('content_contract'))
                 if permission:
                     state['proposed_content_contract']=permission
-            result = (quality_cycle or run_quality_cycle)(request, initial, state, model=model, report=report)
+            if unreviewed_reason is not None:
+                from unreviewed_local import unreviewed_result
+                result = unreviewed_result(initial, unreviewed_reason)
+            else:
+                result = (quality_cycle or run_quality_cycle)(request, initial, state, model=model, report=report)
     if not isinstance(result, dict):
         raise ValueError('Текстовый executor не вернул результат по контракту')
     return {**result, 'instruction':contract.request,'execution_contract': contract.metadata()}

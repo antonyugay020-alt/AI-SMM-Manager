@@ -219,7 +219,10 @@ class ProductionAdmission(unittest.TestCase):
         with patch('generic_text_review.select_reviewer_models',side_effect=ReviewerQualificationUnavailable('No qualified reviewers')), \
              patch('agent_runtime.plan_task') as planner:
             with self.assertRaises(ReviewerQualificationUnavailable):
-                run_text_task('Write a short explanation.',{},model='author',progress=events.append)
+                # Cloud authors keep failing closed before any author work. A local
+                # author instead saves an explicitly unreviewed draft (owner decision rc8,
+                # covered by test_rc8_owner_run_fixes.LocalUnreviewedDraftTest).
+                run_text_task('Write a short explanation.',{},model='anthropic/claude-sonnet-5-5',progress=events.append)
         planner.assert_not_called()
         self.assertEqual(sum(e['stage']=='text_task_contract_bound' for e in events),1)
     def test_explicit_native_reviewer_is_qualified_before_document_generation(self):
