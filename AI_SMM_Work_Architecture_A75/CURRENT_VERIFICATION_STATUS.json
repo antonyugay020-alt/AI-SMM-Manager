@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.0-rc6: fixes from the owner rc5 self-test (RTX 2080): drafts with leftover review remarks are saved with a remarks bar and the project launch continues (owner decision); up to two revision rounds; cut-off fragments no longer block source review; Whisper retries on CPU when CUDA libraries fail at decode time; FFmpeg install hint; self-test detects failed turns after 20 s."
+    "name": "Release candidate 1.0-rc7: fixes from the owner rc6 self-test (RTX 2080): drafts blocked by the review cycle after two revision rounds are saved with the remarks bar so the project launch continues; video subtitles pass samples to Whisper (PyAV 19 'metadata_errors') with CPU retry; the self-test closes stray modal windows and a per-step watchdog dumps thread stacks and ends a hung step."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -41,7 +41,8 @@
     "Project launch (Q28) is verified with a fake model and with a real window whose model is unreachable (stop-and-save path); the full live run happens on the owner PC",
     "rc2 owner run (2026-12-20): without a saved Claude key the local qwen3:8b had no second-family reviewer; with Claude the strategy review rejected the long document (fixed in rc3); live rc3 run pending",
     "rc3 published 2026-12-20 (release run #6 after an intermittent Windows GUI test failure in run #4); rc4 release run #7 failed on a background-thread lifetime crash (fixed); owner self-test run on rc5 pending",
-    "rc5 owner self-test (21.12.2026): 7 pass, 8 fail, 1 skip, 1 warn — launch blocked by review remarks (fixed in rc6), voice cublas64_12.dll (fixed in rc6), FFmpeg not installed on the owner PC, local mode lacks a second model family (ollama pull gemma3:4b). rc6 not yet tested by the owner."
+    "rc5 owner self-test (21.12.2026): 7 pass, 8 fail, 1 skip, 1 warn — launch blocked by review remarks (fixed in rc6), voice cublas64_12.dll (fixed in rc6), FFmpeg not installed on the owner PC, local mode lacks a second model family (ollama pull gemma3:4b). rc6 not yet tested by the owner.",
+    "Owner rc6 self-test: the video step blocked the window for over an hour; the cause was not captured (empty faulthandler log). rc7 records and closes stray modal windows and dumps all thread stacks when a step hangs, so the next owner run identifies it."
   ],
   "graph_links": {
     "checked": "2026-12-20",

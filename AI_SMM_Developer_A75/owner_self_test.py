@@ -57,6 +57,10 @@ LOCAL_REQUEST = 'Сделай короткую стратегию продвиж
 LAUNCH_TIMEOUT = 50 * 60
 TURN_TIMEOUT = 15 * 60
 IDLE_FAIL_SECONDS = 20
+MODAL_GUARD_MS = 3000
+# A step that blocks the window longer than this is recorded as hung.
+STEP_HANG_LIMIT = 20 * 60
+STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 40 * 60}
 LOCAL_TIMEOUT = 25 * 60
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
@@ -401,6 +405,7 @@ class Session:
         appmod.ProjectDialog.exec = project_dialog_exec
         self.studio = appmod.Studio()
         self.studio.setWindowTitle(self.studio.windowTitle() + ' — АВТОТЕСТ')
+        self._arm_modal_guard()
         original = self.studio.append_chat
 
         def record(who, text, *a, **k):
@@ -412,6 +417,26 @@ class Session:
         self.studio.resize(1500, 950)
         self.studio.show()
         self.pump(20)
+
+    def _arm_modal_guard(self):
+        # Any other modal window (file dialog, input dialog, a panel's own
+        # QDialog) would block the test inside its exec() for ever. A timer
+        # still fires in that nested event loop: record the window and close it.
+        from PySide6.QtCore import QTimer
+        self._modal_timer = QTimer()
+        self._modal_timer.setInterval(MODAL_GUARD_MS)
+        self._modal_timer.timeout.connect(self._close_stray_modal)
+        self._modal_timer.start()
+
+    def _close_stray_modal(self):
+        widget = self.qapp.activeModalWidget()
+        if widget is None:
+            return
+        from PySide6.QtWidgets import QLabel
+        texts = [w.text() for w in widget.findChildren(QLabel) if w.text().strip()][:3]
+        self._note('modal', ('', widget.windowTitle() or type(widget).__name__, ' / '.join(texts)))
+        reject = getattr(widget, 'reject', None)
+        (reject or widget.close)()
 
     def _note(self, kind, args):
         text = ' | '.join(str(a) for a in args[1:3])
@@ -455,6 +480,7 @@ class Session:
         started = time.time()
         self.messages.clear()
         shots = []
+        watchdog = self._arm_watchdog(key)
         try:
             details = fn(shots) or {}
             status = details.pop('_status', 'pass')
@@ -464,6 +490,8 @@ class Session:
         except Exception as exc:
             status, error = 'fail', f'{type(exc).__name__}: {exc}'
             details = {'traceback': traceback.format_exc()[-3000:]}
+        finally:
+            watchdog.cancel()
         if self.messages:
             details['окна программы'] = list(self.messages)
         if status in ('fail', 'warn'):
@@ -474,6 +502,34 @@ class Session:
         self.save_state()
         return self.results.write(key, status, details=details, error=error,
                                   seconds=time.time() - started, shots=shots)
+
+    def _arm_watchdog(self, key):
+        """A hung step (a blocked window) is recorded with all thread stacks and the
+        session ends, so the run still produces a report instead of hanging forever."""
+        import threading
+        limit = STEP_HANG_LIMITS.get(key, STEP_HANG_LIMIT)
+
+        def fire():
+            try:
+                import faulthandler
+                self._fault.write(f'\n=== Шаг «{key}» завис дольше {limit // 60} мин: стеки потоков ===\n')
+                self._fault.flush()
+                faulthandler.dump_traceback(self._fault, all_threads=True)
+                self._fault.flush()
+            except Exception:
+                pass
+            try:
+                self.state.setdefault('ok', {})[key] = False
+                self.save_state()
+                self.results.write(key, 'fail', error=f'шаг завис дольше {limit // 60} мин; стеки потоков — '
+                                   f'в faulthandler_{self.args.session}.log', seconds=limit)
+                print(f'[FAIL] {key}: шаг завис — сессия завершена, отчёт будет собран', flush=True)
+            finally:
+                os._exit(3)
+        timer = threading.Timer(limit, fire)
+        timer.daemon = True
+        timer.start()
+        return timer
 
     # --- помощники
     @property
@@ -1194,15 +1250,26 @@ def run_child(cmd, env, log_path, timeout):
     with log_path.open('a', encoding='utf-8') as log:
         proc = subprocess.Popen(cmd, env=env, cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding='utf-8', errors='replace')
-        end = time.time() + timeout
-        for line in proc.stdout:
-            log.write(line)
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            if time.time() > end:
-                proc.kill()
-                log.write('\nОСТАНОВЛЕНО ПО ВРЕМЕНИ\n')
-                break
+        # The session may hang without printing anything: kill it on a timer,
+        # not only when a new line arrives.
+        import threading
+        killed = threading.Event()
+
+        def kill():
+            killed.set()
+            proc.kill()
+        timer = threading.Timer(timeout, kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            for line in proc.stdout:
+                log.write(line)
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        finally:
+            timer.cancel()
+        if killed.is_set():
+            log.write('\nОСТАНОВЛЕНО ПО ВРЕМЕНИ\n')
         return proc.wait()
 
 

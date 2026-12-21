@@ -315,8 +315,9 @@ class FakeTranscriber:
     def load(self):
         return self
 
-    def transcribe(self, path, **kw):
-        self.calls.append((Path(path).name, kw))
+    def transcribe(self, audio, **kw):
+        # rc7: samples (float32 array) reach the model, never a file path.
+        self.calls.append(('samples' if hasattr(audio, 'dtype') else Path(audio).name, kw))
         words = [FakeWord(w, 0.2 + i * 0.3, 0.45 + i * 0.3) for i, w in enumerate(self.text.split())]
         return [FakeSegment(0.2, 0.45 + len(words) * 0.3, self.text, words)] if words else [], None
 
@@ -424,7 +425,7 @@ class VideoExtrasTests(unittest.TestCase):
                                                      notify=progress.append)
             self.assertEqual(skipped, [])
             self.assertEqual(len(done), 5)
-            self.assertEqual(transcriber.calls[0][0], 'speech.wav')
+            self.assertEqual(transcriber.calls[0][0], 'samples')
             self.assertTrue(transcriber.calls[0][1]['word_timestamps'])
             self.assertIn('Склеиваю ролики…', progress)
             srt = (home / 'out' / 'result.srt').read_text(encoding='utf-8')

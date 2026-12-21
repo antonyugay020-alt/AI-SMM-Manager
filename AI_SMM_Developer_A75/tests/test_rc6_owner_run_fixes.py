@@ -162,7 +162,7 @@ review = {'status': 'BLOCKED', 'pass': False, 'completed_dimensions': ['requirem
           'issues': [{'reason': 'KPI не измеряет повторные заказы.'}]}
 studio.task_project_id = pid; studio.task_instruction = instr
 studio.task_semantic_kind = None; studio.task_execution_claim = None
-studio.task_ready({'action': 'write', 'instruction': instr, 'answer': draft, 'quality_review': review})
+studio.task_ready({'action': os.environ['RC6_ACTION'], 'instruction': instr, 'answer': draft, 'quality_review': review})
 pump(30)
 doc = studio.core.data.latest_document(pid)
 out = {'saved': bool(doc and doc[1] == draft), 'remarks': R.get(studio.db, doc[0]) if doc else None,
@@ -182,11 +182,17 @@ print('RESULT ' + json.dumps(out, ensure_ascii=False), flush=True)
 
 class SaveWithRemarksWindowTest(unittest.TestCase):
     def test_blocked_draft_is_saved_with_bar_and_revision_button(self):
+        # rc7: the review cycle itself returns action=write_blocked (owner rc6 run).
+        for action in ('write_blocked', 'write'):
+            with self.subTest(action=action):
+                self._check(action)
+
+    def _check(self, action):
         # Same launch as the other real-window tests (rc2): inline script, own root.
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, AI_SMM_TEST_ROOT=home, QT_QPA_PLATFORM='offscreen',
                        AI_SMM_DISABLE_KEYRING='1', ANTHROPIC_API_KEY='', KIE_AI_API_KEY='',
-                       OLLAMA_HOST='http://127.0.0.1:9')
+                       OLLAMA_HOST='http://127.0.0.1:9', RC6_ACTION=action)
             proc = subprocess.run([sys.executable, '-c', GUI_SCRIPT], cwd=str(HERE), env=env,
                                   capture_output=True, text=True, timeout=400)
         line = next((l for l in proc.stdout.splitlines() if l.startswith('RESULT ')), None)
