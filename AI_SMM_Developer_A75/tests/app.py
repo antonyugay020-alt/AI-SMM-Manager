@@ -5101,6 +5101,14 @@ class Studio(QMainWindow):
         semantic=bool(getattr(self,'task_semantic_kind',None))
         action=task['action']; instruction=task['instruction']
         self.record_task_lifecycle('result_received',returned_action=action,completion_verified=False)
+        if action=='write_blocked':
+            # The review cycle itself marks a draft blocked after its bounded
+            # revision rounds. Owner decision (rc6, Q11): such a draft is saved
+            # with its remarks, so it goes through the normal save path below.
+            from review_remarks import can_save_with_remarks
+            if can_save_with_remarks(task.get('answer'),task.get('quality_review')):
+                action='write'
+                task['action']='write'
         if action=='write':
             quality=task.get('quality_review')
             accepted=(isinstance(quality,dict) and quality.get('status')=='PASS' and quality.get('pass') is True)

@@ -246,12 +246,40 @@ def transcribe(transcriber, wav) -> list:
     except Exception as exc:
         raise VideoExtraError(str(exc) or 'Распознавание речи недоступно') from exc
     try:
-        segments, _info = model.transcribe(str(wav), vad_filter=True, word_timestamps=True,
-                                           beam_size=5, condition_on_previous_text=False)
-        segments = list(segments)  # recognition runs while the generator is read
+        # Pass samples, not a path: faster-whisper decodes files with PyAV, and
+        # its call does not match newer PyAV releases ('metadata_errors').
+        audio = read_wav_16k(wav)
+    except (OSError, ValueError) as exc:
+        raise VideoExtraError('не удалось прочитать звук для субтитров: ' + str(exc)) from exc
+
+    def run(m):
+        segments, _info = m.transcribe(audio, vad_filter=True, word_timestamps=True,
+                                       beam_size=5, condition_on_previous_text=False)
+        return list(segments)  # recognition runs while the generator is read
+    try:
+        try:
+            segments = run(model)
+        except Exception:
+            # Same rule as voice input: CUDA libraries may fail only at use time.
+            if getattr(transcriber, 'device', 'cpu') == 'cpu' or not hasattr(transcriber, '_create'):
+                raise
+            transcriber.device = 'cpu'
+            transcriber._model = transcriber._create('cpu')
+            segments = run(transcriber._model)
     except Exception as exc:
         raise VideoExtraError('распознавание речи не удалось: ' + str(exc)) from exc
     return cues_from_segments(segments)
+
+
+def read_wav_16k(path):
+    """float32 samples of a 16 kHz mono 16-bit WAV written by ``extract_audio``."""
+    import wave
+    import numpy as np
+    with wave.open(str(path), 'rb') as w:
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise ValueError('ожидался моно WAV 16 бит')
+        data = w.readframes(w.getnframes())
+    return np.frombuffer(data, dtype='<i2').astype('float32') / 32768.0
 
 
 def subtitles_filter(name: str) -> str:
