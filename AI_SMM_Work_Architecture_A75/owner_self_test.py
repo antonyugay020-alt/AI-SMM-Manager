@@ -1107,7 +1107,7 @@ class Session:
             details = {'кнопка': label, 'модели Ollama': models, 'секунд': seconds, 'состояние хода': state,
                        'документ': (docs[-1][1], len(docs[-1][2])) if docs else None, 'чат': s.chat[-6:]}
             require(ok, f'локальный ход не закончился за {LOCAL_TIMEOUT // 60} мин')
-            if not docs and any('модель-редактор' in str(m) for m in s.chat[-6:]):
+            if not docs and any(('модель-редактор' in str(m) or 'модель-рецензент' in str(m)) for m in s.chat[-6:]):
                 details['_status'] = 'warn'
                 details['_note'] = ('для проверки текста без облака нужна вторая локальная модель другого '
                                     'семейства: выполните  ollama pull gemma3:4b  и запустите автотест снова')

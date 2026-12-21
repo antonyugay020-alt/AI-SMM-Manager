@@ -326,8 +326,43 @@ def validate_media_steps(op,raw,normalizations):
             normalizations.append({'field':'media_steps','from':copy.deepcopy(raw),'to':[],
                 'basis':'media_steps_apply_only_to_media_operations'})
         return []
-    steps=validate_steps(raw,kind)
+    try:
+        steps=validate_steps(raw,kind)
+    except ValueError as exc:
+        if not _repairable_media_error(raw,kind):raise
+        # An incomplete step (e.g. crop without a frame format, owner run
+        # 21.12.2026 on the local model) must not fail the whole turn: keep
+        # the valid steps; the program then reads the request itself
+        # (media_commands keyword plan) when none remain.
+        # Video: the whole request is read again by the program, so no
+        # named step is lost with the broken one. Photo keeps valid steps.
+        steps=[] if kind=='video' else _valid_media_steps(raw,kind)
+        normalizations.append({'field':'media_steps','from':copy.deepcopy(raw),
+            'to':[step.to_dict() for step in steps],'basis':'invalid_media_steps_dropped: '+str(exc)[:200]})
+        return [step.to_dict() for step in steps]
     if op=='video_edit' and not steps:raise ValueError('Для video_edit не заполнены шаги media_steps')
+    return [step.to_dict() for step in steps]
+
+
+def _repairable_media_error(raw,kind):
+    """Only an incomplete step is repaired; a plan for the other kind of
+    media, too many steps or a malformed list stays an error."""
+    from media_commands import MAX_STEPS, PHOTO_TOOLS, VIDEO_TOOLS
+    if not isinstance(raw,list) or len(raw)>MAX_STEPS:return False
+    allowed=PHOTO_TOOLS if kind=='photo' else VIDEO_TOOLS
+    return all(isinstance(item,dict) and item.get('tool') in allowed for item in raw)
+
+
+def _valid_media_steps(raw,kind):
+    from media_commands import validate_steps
+    kept=[]
+    for item in raw if isinstance(raw,list) else []:
+        try:kept.extend(validate_steps(kept_dicts(kept)+[item],kind)[len(kept):])
+        except ValueError:continue
+    return kept
+
+
+def kept_dicts(steps):
     return [step.to_dict() for step in steps]
 
 
