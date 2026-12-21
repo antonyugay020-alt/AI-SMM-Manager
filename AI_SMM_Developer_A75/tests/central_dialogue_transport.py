@@ -76,8 +76,9 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
     try:
         # The model's JSON is *always* checked against DialogueContract.schema()
         # in understand_dialogue; a JSON-object transport is not acceptance.
+        # A short outage wait: the chat falls back to the local model instead.
         return call_text(primary, cloud_payload['messages'], timeout=timeout,
-                         temperature=0, response_format='json_object')
+                         temperature=0, response_format='json_object', outage_pauses=(10.0,))
     except (OSError, RuntimeError, ValueError) as exc:
         if os.environ.get('AI_SMM_CENTRAL_FALLBACK', '1').strip() == '0':
             raise

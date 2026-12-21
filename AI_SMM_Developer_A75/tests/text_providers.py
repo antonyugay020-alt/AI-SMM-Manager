@@ -303,6 +303,10 @@ def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
 
 KIE_OUTAGE_STATUSES = (429, 500, 502, 503, 504, 529)
 KIE_OUTAGE_PAUSE = 20.0
+# Owner runs (21.12.2026) saw Claude through Kie return HTTP 500 for 3-4
+# minutes at a time. Content work waits it out; the chat passes a short
+# schedule so it can fall back to the local model quickly instead.
+KIE_OUTAGE_PAUSES = (KIE_OUTAGE_PAUSE, 60.0, 120.0)
 
 
 def _kie_outage_fallback(provider, route, exc, environ):
@@ -325,7 +329,7 @@ def _kie_outage_fallback(provider, route, exc, environ):
 
 
 def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
-              environ=None):
+              environ=None, outage_pauses=None):
     parsed = parse_cloud_model(model)
     if parsed is None:
         raise ValueError('Неизвестный формат облачной модели')
@@ -359,10 +363,23 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
             if fallback is None:
                 raise
             route, api_key, pause = fallback
-            if pause:
-                time.sleep(pause)
-            text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
-                                        temperature, response_format=response_format, route=route)
+            pauses = (tuple(KIE_OUTAGE_PAUSES if outage_pauses is None else outage_pauses)
+                      if pause else (0.0,)) or (0.0,)
+            for number, wait in enumerate(pauses, 1):
+                if wait:
+                    from diagnostic_report import record_model_event
+                    record_model_event('cloud_outage_retry', provider=provider, route=route,
+                                       attempt=number, pause_s=wait, status=exc.status_code)
+                    time.sleep(wait)
+                try:
+                    text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
+                                                temperature, response_format=response_format, route=route)
+                    break
+                except ProviderHTTPError as again:
+                    if (number == len(pauses)
+                            or getattr(again, 'status_code', None) not in KIE_OUTAGE_STATUSES):
+                        raise
+                    exc = again
     except urllib.error.HTTPError as exc:
         # Keep only non-sensitive structured identifiers; never return provider
         # messages, response bodies, prompts, or authorization material.

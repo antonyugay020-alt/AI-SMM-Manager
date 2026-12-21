@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 
@@ -43,6 +44,12 @@ _TRIGGERS = (
     r'(?:сделай|подготовь|создай)\s+вс[её]\s+(?:необходимое\s+|нужное\s+)?(?:для\s+(?:старта|запуска)\w*'
     r'(?:\s+проекта)?|необходимое|нужное)',
 )
+
+
+def is_service_outage(error) -> bool:
+    """A provider-side failure (HTTP 429/5xx, timeout) that is worth waiting out."""
+    text = str(error or '')
+    return bool(re.search(r'HTTP (429|5\d\d)\b', text)) or 'timed out' in text or 'таймаут' in text.casefold()
 
 
 def _normal(text):
@@ -218,6 +225,8 @@ class ProjectLauncher:
 
     POLL_MS = 1500
     IDLE_POLLS = 4  # шаг «в работе», но в окне ничего не выполняется ≈ 6 с: исполнение оборвалось
+    OUTAGE_RETRY_S = 180  # сбой облачного сервиса: шаг повторяется один раз через 3 минуты
+    OUTAGE_RETRIES = 1
 
     def __init__(self, studio):
         self.studio = studio
@@ -231,6 +240,8 @@ class ProjectLauncher:
         self.idle = 0
         self.timer = None
         self._offered = set()
+        self.retry_at = None
+        self.retries = {}
 
     # --- state ---
     @property
@@ -363,6 +374,10 @@ class ProjectLauncher:
         from project_operation_guard import project_operation_busy
         if project_operation_busy(studio) or studio.db.in_transaction:
             return
+        if self.retry_at is not None:
+            if time.monotonic() < self.retry_at:
+                return
+            self.retry_at = None
         if self.turn_id is None:
             self._send_current()
             return
@@ -380,6 +395,15 @@ class ProjectLauncher:
             state = 'failed'
         self.idle = 0
         if state == 'failed':
+            if (is_service_outage(getattr(studio, 'last_task_error', ''))
+                    and self.retries.get(self.index, 0) < self.OUTAGE_RETRIES):
+                self.retries[self.index] = self.retries.get(self.index, 0) + 1
+                self.turn_id = None
+                self.retry_at = time.monotonic() + self.OUTAGE_RETRY_S
+                studio.append_chat('Система', f'Облачный сервис временно недоступен. Шаг «{step.title}» '
+                                   f'будет повторён через {self.OUTAGE_RETRY_S // 60} мин. '
+                                   'Остановить: «останови запуск».')
+                return
             self.stop(f'Шаг «{step.title}» не выполнен. Запуск остановлен, этот и оставшиеся шаги '
                       'сохранены в «Задачи» — их можно отправить в чат позже.', save_rest=True)
             return
@@ -415,6 +439,7 @@ class ProjectLauncher:
         self.studio.append_chat('Система', text)
         self.project_id, self.steps, self.index, self.turn_id = None, [], 0, None
         self.before, self.waiting = {}, False
+        self.retry_at, self.retries = None, {}
         if self.timer is not None:
             self.timer.stop()
             self.timer = None

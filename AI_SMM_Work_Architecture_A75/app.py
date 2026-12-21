@@ -5517,6 +5517,7 @@ class Studio(QMainWindow):
         origin=getattr(self,'task_project_id',None)
         attempt=getattr(self,'task_attempt',None)
         response='Задание не завершено. Причина: '+str(error)
+        self.last_task_error=str(error)  # «Запуск проекта» повторяет шаг после сбоя сервиса
         failure_saved=False
         if origin and not self.db.in_transaction:
             try:
