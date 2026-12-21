@@ -67,15 +67,26 @@ class _Job(QThread):
     failed = Signal(str)
     progress = Signal(int, int)
 
+    _alive = set()
+
     def __init__(self, fn):
         super().__init__()
         self._fn = fn
+        # Keep the thread object until it has fully stopped: owners drop their
+        # reference inside the done slot while run() is still unwinding, and a
+        # QThread collected in that window aborts the whole program.
+        _Job._alive.add(self)
+        self.finished.connect(self._release)
 
     def run(self):
         try:
             self.done.emit(self._fn(self))
         except Exception as exc:  # shown to the owner, never swallowed
             self.failed.emit(str(exc) or type(exc).__name__)
+
+    def _release(self):
+        self.wait()
+        _Job._alive.discard(self)
 
 
 class BrushCanvas(QWidget):
