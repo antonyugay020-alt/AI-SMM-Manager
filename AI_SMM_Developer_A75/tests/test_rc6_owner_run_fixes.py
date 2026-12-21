@@ -176,24 +176,21 @@ studio.remarks_bar.revise()
 out['revision'] = sent
 studio.remarks_bar.dismiss(); pump(3)
 out['after'] = [studio.remarks_bar.bar.isVisible(), R.get(studio.db, doc[0])]
-print('RESULT ' + json.dumps(out, ensure_ascii=False))
-os._exit(0)
+print('RESULT ' + json.dumps(out, ensure_ascii=False), flush=True)
 ''')
 
 
 class SaveWithRemarksWindowTest(unittest.TestCase):
     def test_blocked_draft_is_saved_with_bar_and_revision_button(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp) / 'gui.py'
-            script.write_text(GUI_SCRIPT, encoding='utf-8')
-            env = dict(os.environ, QT_QPA_PLATFORM='offscreen', AI_SMM_TEST_ROOT=str(Path(tmp) / 'root'),
-                       AI_SMM_DISABLE_KEYRING='1', PYTHONPATH=str(HERE))
-            env.pop('KIE_AI_API_KEY', None)
-            env.pop('ANTHROPIC_API_KEY', None)
-            proc = subprocess.run([sys.executable, str(script)], cwd=str(HERE), env=env,
-                                  capture_output=True, text=True, timeout=240)
+        # Same launch as the other real-window tests (rc2): inline script, own root.
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, AI_SMM_TEST_ROOT=home, QT_QPA_PLATFORM='offscreen',
+                       AI_SMM_DISABLE_KEYRING='1', ANTHROPIC_API_KEY='', KIE_AI_API_KEY='',
+                       OLLAMA_HOST='http://127.0.0.1:9')
+            proc = subprocess.run([sys.executable, '-c', GUI_SCRIPT], cwd=str(HERE), env=env,
+                                  capture_output=True, text=True, timeout=400)
         line = next((l for l in proc.stdout.splitlines() if l.startswith('RESULT ')), None)
-        self.assertIsNotNone(line, proc.stdout[-2000:] + proc.stderr[-3000:])
+        self.assertIsNotNone(line, f'exit={proc.returncode}\n' + proc.stdout[-2000:] + proc.stderr[-4000:])
         out = json.loads(line[7:])
         self.assertTrue(out['saved'])
         self.assertEqual(out['remarks'], ['KPI не измеряет повторные заказы.'])
