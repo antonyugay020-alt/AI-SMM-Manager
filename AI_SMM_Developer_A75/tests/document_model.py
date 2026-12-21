@@ -291,10 +291,78 @@ class Post:
     extra: dict
 
 
+# A plan written as «День N» blocks with labelled lines instead of a table
+# (owner rc11 run, 21.12.2026): «День 1, завтра / Рубрика: … / Подпись: … / Хэштеги: …».
+_DAY_HEADER = re.compile(r'^\s*(?:#{1,6}\s*)?[*_]*\s*((?:день|day)\s*(\d{1,2})\b[^\n]*?)\s*[*_]*\s*$', re.I | re.M)
+_BLOCK_LABEL = re.compile(r'^\s*[-*•]?\s*[*_]*\s*([А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z ]{1,30}?)\s*[*_]*\s*:\s*(.+?)\s*$')
+_LABEL_KEYS = (('format', ('формат', 'тип', 'format')),
+               ('topic', ('тема', 'заголов', 'идея', 'topic')),
+               ('rubric', ('рубрик',)),
+               ('caption', ('подпис', 'текст поста', 'caption')),
+               ('cta', ('призыв', 'cta')),
+               ('hashtags', ('хэштег', 'хештег', 'hashtag')))
+_FORMAT_WORDS = (('Reels', ('reels', 'рилс')), ('Карусель', ('карусел',)), ('Истории', ('истори', 'stories', 'сторис')),
+                 ('Пост', ('пост',)))
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    m = re.fullmatch(r'[«"](.*)[»"]\s*[.;]?', value, re.S)
+    if m:
+        return m[1].strip()
+    return value.rstrip('.;').strip() if value.startswith('#') else value
+
+
+def day_blocks(text: str) -> list[dict]:
+    """Blocks that start with a «День N» line; each holds the header and its labelled lines."""
+    text = str(text or '')
+    heads = list(_DAY_HEADER.finditer(text))
+    blocks = []
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        body = text[m.end():end]
+        fields, labels = {}, {}
+        for line in body.splitlines():
+            lm = _BLOCK_LABEL.match(line)
+            if not lm:
+                continue
+            label, value = lm[1].strip(), _unquote(lm[2])
+            labels.setdefault(label, value)
+            low = label.casefold()
+            for key, words in _LABEL_KEYS:
+                if any(low.startswith(w) for w in words):
+                    fields.setdefault(key, value)
+                    break
+        if not fields.get('caption') and not fields.get('topic') and not fields.get('rubric'):
+            continue  # a «День N» line in prose, not a post block
+        header = m[1].strip().rstrip('.:')
+        if not fields.get('format'):
+            low = header.casefold()
+            for name, words in _FORMAT_WORDS:
+                if any(w in low for w in words):
+                    fields['format'] = name
+                    break
+        blocks.append({'header': header, 'day': int(m[2]), 'start': m.start(), 'end': end,
+                       'fields': fields, 'labels': labels})
+    return blocks
+
+
+def _block_posts(text: str) -> list['Post']:
+    posts = []
+    for block in day_blocks(text):
+        f = block['fields']
+        extra = {k: v for k, v in block['labels'].items()
+                 if not any(k.casefold().startswith(w) for _, words in _LABEL_KEYS[:2] + _LABEL_KEYS[3:4]
+                            for w in words)}
+        posts.append(Post(None, block['header'], f.get('format', ''), f.get('topic') or f.get('rubric', ''),
+                          f.get('caption', ''), extra))
+    return posts
+
+
 def content_posts(text: str) -> list[Post]:
     table = find_table(text, 'дата', 'день', 'date')
     if table is None:
-        return []
+        return _block_posts(text)
     when = table.column('дата', 'день', 'date')
     fmt = table.column('формат', 'тип', 'format')
     topic = table.column('тема', 'рубрик', 'заголов', 'идея', 'topic')
@@ -333,6 +401,7 @@ class TaskItem:
     due_text: str
     line: int          # line index of a checklist item, or -1 for a table row
     row: int = -1      # row index inside the task table
+    kind: str = ''     # 'numbered' for an item of a plain numbered list
 
 
 def tasks(text: str) -> list[TaskItem]:
@@ -346,6 +415,38 @@ def tasks(text: str) -> list[TaskItem]:
         return [TaskItem(table.cell(r, title), normalize_status(table.cell(r, status)),
                          parse_date(table.cell(r, due)), table.cell(r, due), -1, i)
                 for i, r in enumerate(table.rows) if table.cell(r, title)]
+    items = _checklist_tasks(text)
+    return items or _numbered_tasks(text)
+
+
+# Shooting tasks written as a numbered list «1. День 1 — Reels. …» with no status
+# (owner rc11 run): each top-level item is a card «К работе».
+_NUMBERED = re.compile(r'^(\d{1,2})[.)]\s+(\S.*)$')
+
+
+def _numbered_tasks(text: str) -> list[TaskItem]:
+    items = []
+    for index, line in enumerate(str(text or '').splitlines()):
+        m = _NUMBERED.match(line)
+        if not m:
+            continue
+        label = m[2].strip()
+        mark = _NUMBERED_MARK.search(label)
+        status = {'в работе': 'В работе', 'готово': 'Готово'}.get(mark[1].casefold(), 'К работе') if mark else 'К работе'
+        label = _NUMBERED_MARK.sub('', label).strip()
+        title = re.split(r'(?<=[.!?])\s', label, maxsplit=1)[0] if len(label) > 90 else label
+        topic = re.search(r'Тема\s*:\s*«([^»]+)»', label)
+        if topic and topic[1] not in title:
+            title = title.rstrip(' .') + ': ' + topic[1]
+        due = re.match(r'(?:день|day)\s*\d{1,2}', label, re.I)
+        items.append(TaskItem(_clean(title)[:160], status, None, due[0] if due else '', index, kind='numbered'))
+    return items
+
+
+_NUMBERED_MARK = re.compile(r'\s*\[(в работе|готово)\]\s*$', re.I)
+
+
+def _checklist_tasks(text: str) -> list[TaskItem]:
     items = []
     for index, line in enumerate(str(text or '').splitlines()):
         m = _CHECK.match(line)
@@ -364,6 +465,15 @@ def set_task_status(text: str, item: TaskItem, status: str) -> str:
     """Write a new status of a board card back into the document text."""
     if status not in STATUSES:
         raise ValueError('Неизвестный статус')
+    if item.kind == 'numbered':
+        lines = str(text).splitlines()
+        if item.line >= len(lines) or not _NUMBERED.match(lines[item.line]):
+            raise ValueError('Список задач изменился')
+        line = _NUMBERED_MARK.sub('', lines[item.line]).rstrip()
+        if status != 'К работе':
+            line += f' [{status.lower()}]'
+        lines[item.line] = line
+        return '\n'.join(lines) + ('\n' if str(text).endswith('\n') else '')
     if item.line < 0:
         table = find_table(text, 'статус', 'status', 'состояни')
         if table is None or item.row >= len(table.rows):

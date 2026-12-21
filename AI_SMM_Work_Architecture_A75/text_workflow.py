@@ -34,10 +34,23 @@ def _run_text_task(request, context, *, model, review_model, progress, planner,
     kind=context.get('semantic_execution_kind')
     if semantic and state.get('semantic_requested_media') is True:
         raise ValueError('Текстовый исполнитель не создаёт готовые медиафайлы; требуется уточнение результата до генерации')
-    if (kind=='bundle') if semantic else is_compound_request(request):
-        result = (compound_runner or run_document_task)(request, state, model=model,
-                    review_model=review_model, progress=progress)
-    else:
+    compound=(kind=='bundle') if semantic else is_compound_request(request)
+    if compound:
+        try:
+            result = (compound_runner or run_document_task)(request, state, model=model,
+                        review_model=review_model, progress=progress)
+        except ValueError as exc:
+            # Owner rc11 run: a local author whose second model failed the
+            # reviewer qualification stopped before writing anything. The
+            # compound path needs two reviewers; fall back to the single-document
+            # path, which saves the draft marked «не проверено» (Q31).
+            from unreviewed_local import is_local_author, reviewer_unavailable
+            if compound_runner is not None or not (is_local_author(model) and reviewer_unavailable(exc)):
+                raise
+            if progress:
+                progress({'stage':'compound_reviewers_unavailable_local_single','reason':str(exc)[:220]})
+            compound=False
+    if not compound:
         def report(stage, **details):
             if progress:
                 progress({'stage': stage, **details})

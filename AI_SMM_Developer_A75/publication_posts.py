@@ -139,7 +139,7 @@ def read_posts(document_id: str, text: str, *, start: date | None = None,
                day_one: date | None = None) -> list[PlanPost]:
     table = plan_table(text)
     if table is None:
-        return []
+        return _block_posts(document_id, text, start=start, day_one=day_one)
     col = _columns(table)
     posts, seen = [], {}
     for index, row in enumerate(table.rows):
@@ -209,10 +209,45 @@ def _plain(text: str) -> str:
     return re.sub(r'\s*<br\s*/?>\s*', '\n', str(text or ''), flags=re.I).strip()
 
 
+def _block_posts(document_id, text, *, start=None, day_one=None) -> list[PlanPost]:
+    """A plan without a table, written as «День N» blocks (owner rc11 run)."""
+    posts, seen = [], {}
+    for index, block in enumerate(dm.day_blocks(text)):
+        f = block['fields']
+        slot = block['header']
+        norm = f'день {block["day"]}'
+        seen[norm] = seen.get(norm, 0) + 1
+        posts.append(PlanPost(f'{document_id}:{norm}#{seen[norm]}', document_id, index, slot,
+                              relative_day(slot, day_one or start), f.get('format', ''),
+                              f.get('topic') or f.get('rubric', ''), f.get('caption', ''), f.get('cta', ''),
+                              ht.parse_tags(f.get('hashtags', ''))))
+    return posts
+
+
+def _set_block_hashtags(text: str, post: PlanPost, tags) -> str:
+    blocks = dm.day_blocks(text)
+    current = _block_posts(post.document_id, text)
+    if post.row >= len(blocks) or not any(p.key == post.key and p.row == post.row for p in current):
+        raise ValueError('Контент-план изменился; обновите список постов')
+    block = blocks[post.row]
+    body = text[block['start']:block['end']]
+    line = f'{HASHTAG_HEADER}: ' + ht.format_tags(ht.combine((), tags))
+    pattern = re.compile(r'^(\s*[-*•]?\s*[*_]*\s*)х[эе]штеги\s*[*_]*\s*:.*$', re.I | re.M)
+    if pattern.search(body):
+        body = pattern.sub(lambda m: m[1] + line, body, count=1)
+    else:
+        lines = body.rstrip('\n').split('\n')
+        tail = body[len(body.rstrip('\n')):]
+        body = '\n'.join(lines + [line]) + (tail or '\n')
+    return text[:block['start']] + body + text[block['end']:]
+
+
 def set_hashtags(text: str, post: PlanPost, tags) -> str:
     """Write the post's hashtags into the plan table (adding the column once)."""
     table = plan_table(text)
-    if table is None or post.row >= len(table.rows):
+    if table is None:
+        return _set_block_hashtags(text, post, tags)
+    if post.row >= len(table.rows):
         raise ValueError('Пост не найден в таблице контент-плана')
     col = _columns(table)
     current = read_posts(post.document_id, text)
