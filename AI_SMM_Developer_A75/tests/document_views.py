@@ -386,6 +386,22 @@ class DocumentViews:
     def text(self):
         return self.studio.document_editor.toPlainText()
 
+    def _dated(self, posts):
+        """«День 1…7» plans (owner rc13 run): take the dates the publication
+        list uses, so the calendar shows the same days."""
+        if any(p.day for p in posts):
+            return posts
+        studio = self.studio
+        try:
+            import publication_posts as pp
+            planned = pp.plan_posts(studio.db, studio.current_project, studio.active_document_id)
+        except Exception:
+            return posts
+        days = [p.day for p in planned]
+        if len(days) != len(posts) or not any(days):
+            return posts
+        return [dm.Post(day, p.when, p.format, p.topic, p.caption, p.extra) for p, day in zip(posts, days)]
+
     def set_document(self, kind):
         """Called when a document is opened (kind may change)."""
         keys = views_for(kind, self.text()) if kind else []
@@ -464,8 +480,8 @@ class DocumentViews:
                 return _empty(EMPTY['calendar'])
             if key == 'grid':
                 return post_grid(posts)
-            weeks = dm.calendar_weeks(posts)
-            return calendar_widget(posts, weeks) if weeks else _empty(EMPTY['calendar'])
+            weeks = dm.calendar_weeks(self._dated(posts))
+            return calendar_widget(self._dated(posts), weeks) if weeks else _empty(EMPTY['calendar'])
         if key == 'board':
             items = dm.tasks(text)
             if not items:

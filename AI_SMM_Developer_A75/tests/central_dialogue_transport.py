@@ -104,6 +104,14 @@ def _kie_chat_backup(primary, messages, timeout, exc, report):
     The reply is still checked against DialogueContract by the caller."""
     if os.environ.get('AI_SMM_KIE_CHAT_BACKUP', '1').strip() == '0':
         return None
+    # Only for Claude through Kie, which the owner allowed for this project.
+    # Owner rc13 run: in local mode the primary was an unconfigured GPT model,
+    # and the backup sent the chat to Kie. Local mode must stay local.
+    if not primary.startswith('anthropic/'):
+        return None
+    from claude_route import claude_route
+    if claude_route() != 'kie':
+        return None
     from claude_route import KIE_CHAT_BACKUP_MODEL
     if primary == KIE_CHAT_BACKUP_MODEL:
         return None
