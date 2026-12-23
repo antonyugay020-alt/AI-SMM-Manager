@@ -21,7 +21,16 @@ import urllib.request
 KIE_CLAUDE_BASE_URL = 'https://api.kie.ai/claude'
 KIE_RESPONSES_URL = 'https://api.kie.ai/codex/v1/responses'
 KIE_LIGHT_MODEL = 'kie/gpt-6-2-sol'
-KIE_TEXT_MODELS = frozenset({'gpt-6-2-sol'})
+# Chat backup when Claude through Kie does not answer (owner request 23.12.2026).
+KIE_CHAT_BACKUP_MODEL = 'kie/gpt-6-3-astra'
+KIE_TEXT_MODELS = frozenset({'gpt-6-2-sol', 'gpt-6-3-astra'})
+# Same-family backups for Claude through Kie: a document written by the backup is
+# still reviewed by models of other families (Q11), so the review rules hold.
+CLAUDE_KIE_BACKUPS = {
+    'claude-sonnet-5-5': 'claude-sonnet-5',
+    'claude-opus-5-5': 'claude-sonnet-5-5',
+    'claude-haiku-5-5': 'claude-haiku-4-5',
+}
 ROUTE_ENV = 'AI_SMM_CLAUDE_ROUTE'
 
 

@@ -59,6 +59,7 @@ class KieOutageTest(unittest.TestCase):
                 raise result
             return result, {}
         with mock.patch.object(tp, '_chat_request', fake), \
+                mock.patch.object(tp, '_kie_backup_model', lambda *a, **k: None), \
                 mock.patch('claude_route._key', lambda provider, environ=None: keys.get(provider, '')), \
                 mock.patch.object(tp.time, 'sleep') as sleep:
             text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}], environ={})
@@ -268,6 +269,7 @@ class OutageBackoffTest(unittest.TestCase):
                 raise result
             return result, {}
         with mock.patch.object(tp, '_chat_request', fake), \
+                mock.patch.object(tp, '_kie_backup_model', lambda *a, **k: None), \
                 mock.patch('claude_route._key', lambda provider, environ=None: {'kie': 'K'}.get(provider, '')), \
                 mock.patch.object(tp.time, 'sleep') as sleep:
             text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}], environ={}, **kw)

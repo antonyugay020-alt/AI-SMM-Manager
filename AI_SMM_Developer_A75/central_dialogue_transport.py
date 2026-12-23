@@ -82,6 +82,9 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
     except (OSError, RuntimeError, ValueError) as exc:
         if os.environ.get('AI_SMM_CENTRAL_FALLBACK', '1').strip() == '0':
             raise
+        cloud_backup = _kie_chat_backup(primary, messages, timeout, exc, report)
+        if cloud_backup is not None:
+            return cloud_backup
         backup = str(os.environ.get('AI_SMM_CENTRAL_FALLBACK_MODEL', 'qwen3:8b')).strip()
         if not backup or backup.startswith(_CLOUD_PREFIXES):
             raise RuntimeError('Некорректная локальная резервная модель') from exc
@@ -93,3 +96,29 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
         from ollama_resilience import request_chat
         return request_chat({**payload, 'model': backup}, stage=stage,
                             timeout=timeout, attempts=attempts, report=report)
+
+
+def _kie_chat_backup(primary, messages, timeout, exc, report):
+    """Owner request 23.12.2026: when Claude through Kie does not answer, ask
+    another Kie model (GPT 6.3 Astra) before falling back to the local model.
+    The reply is still checked against DialogueContract by the caller."""
+    if os.environ.get('AI_SMM_KIE_CHAT_BACKUP', '1').strip() == '0':
+        return None
+    from claude_route import KIE_CHAT_BACKUP_MODEL
+    if primary == KIE_CHAT_BACKUP_MODEL:
+        return None
+    try:
+        from cloud_credentials import get_api_key
+        if not get_api_key('kie'):
+            return None
+    except Exception:
+        return None
+    if report:
+        report('central_kie_backup', primary=primary, backup=KIE_CHAT_BACKUP_MODEL,
+               failure_type=type(exc).__name__, http_status=getattr(exc, 'status_code', None))
+    from text_providers import call_text
+    try:
+        return call_text(KIE_CHAT_BACKUP_MODEL, messages, timeout=timeout,
+                         temperature=0, response_format='json_object', outage_pauses=(0.0,))
+    except (OSError, RuntimeError, ValueError):
+        return None

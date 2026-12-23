@@ -24,6 +24,9 @@ TEXT_PRICES = {
     'kie/claude-opus-5-5': (1.60, 8.00),
     'kie/claude-sonnet-5-5': (0.80, 4.00),
     'kie/claude-haiku-5-5': (0.06, 0.30),
+    # Backups (rc13): estimated at the closest listed rates until Kie reports credits.
+    'kie/claude-sonnet-5': (0.80, 4.00),
+    'kie/claude-haiku-4-5': (0.40, 2.00),
 }
 KIE_USD_PER_CREDIT = 0.005
 

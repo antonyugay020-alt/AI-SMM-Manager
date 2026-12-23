@@ -309,6 +309,18 @@ KIE_OUTAGE_PAUSE = 20.0
 KIE_OUTAGE_PAUSES = (KIE_OUTAGE_PAUSE, 60.0, 120.0)
 
 
+# Owner rc12 run (23.12.2026): Kie streamed an «api_error» event inside an HTTP 200
+# response; the SDK reports it with status 200. That is a provider-side failure too.
+_STREAM_OUTAGE_CODES = ('api_error', 'overloaded_error')
+
+
+def is_provider_outage(exc) -> bool:
+    status = getattr(exc, 'status_code', None)
+    if status in KIE_OUTAGE_STATUSES:
+        return True
+    return status == 200 and getattr(exc, 'provider_error_code', '') in _STREAM_OUTAGE_CODES
+
+
 def _kie_outage_fallback(provider, route, exc, environ):
     """Claude through Kie failed on the provider side (owner run 21.12.2026:
     HTTP 500 for about three minutes). The direct Anthropic key, when saved,
@@ -316,7 +328,7 @@ def _kie_outage_fallback(provider, route, exc, environ):
     Returns (route, key, pause seconds) or None to keep the error."""
     if provider != 'anthropic' or route != 'kie':
         return None
-    if getattr(exc, 'status_code', None) not in KIE_OUTAGE_STATUSES:
+    if not is_provider_outage(exc):
         return None
     from claude_route import _key
     direct = _key('anthropic', environ)
@@ -326,6 +338,47 @@ def _kie_outage_fallback(provider, route, exc, environ):
         return 'direct', direct, 0.0
     kie = _key('kie', environ)
     return ('kie', kie, KIE_OUTAGE_PAUSE) if kie else None
+
+
+def _kie_backup_model(model_id, messages, timeout, api_key, temperature, response_format):
+    """Try the same-family Claude backup on Kie once. Returns (text, usage) or None."""
+    from claude_route import CLAUDE_KIE_BACKUPS
+    backup = CLAUDE_KIE_BACKUPS.get(model_id)
+    if not backup:
+        return None
+    from diagnostic_report import record_model_event
+    record_model_event('cloud_backup_model', provider='anthropic', route='kie', model=model_id, backup=backup)
+    try:
+        text, usage = _chat_request('anthropic', backup, messages, timeout, api_key, temperature,
+                                    response_format=response_format, route='kie')
+    except ProviderHTTPError as exc:
+        if not is_provider_outage(exc):
+            raise
+        return None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+    usage = dict(usage or {})
+    usage['served_model'] = backup
+    return text, usage
+
+
+def _retry_after_outage(provider, model_id, messages, timeout, api_key, temperature, response_format,
+                        route, pause, outage_pauses, exc):
+    pauses = (tuple(KIE_OUTAGE_PAUSES if outage_pauses is None else outage_pauses)
+              if pause else (0.0,)) or (0.0,)
+    for number, wait in enumerate(pauses, 1):
+        if wait:
+            from diagnostic_report import record_model_event
+            record_model_event('cloud_outage_retry', provider=provider, route=route,
+                               attempt=number, pause_s=wait, status=exc.status_code)
+            time.sleep(wait)
+        try:
+            return _chat_request(provider, model_id, messages, timeout, api_key,
+                                 temperature, response_format=response_format, route=route)
+        except ProviderHTTPError as again:
+            if number == len(pauses) or not is_provider_outage(again):
+                raise
+            exc = again
 
 
 def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
@@ -362,24 +415,18 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
             fallback = _kie_outage_fallback(provider, route, exc, environ)
             if fallback is None:
                 raise
-            route, api_key, pause = fallback
-            pauses = (tuple(KIE_OUTAGE_PAUSES if outage_pauses is None else outage_pauses)
-                      if pause else (0.0,)) or (0.0,)
-            for number, wait in enumerate(pauses, 1):
-                if wait:
-                    from diagnostic_report import record_model_event
-                    record_model_event('cloud_outage_retry', provider=provider, route=route,
-                                       attempt=number, pause_s=wait, status=exc.status_code)
-                    time.sleep(wait)
-                try:
-                    text, usage = _chat_request(provider, model_id, messages, timeout, api_key,
-                                                temperature, response_format=response_format, route=route)
-                    break
-                except ProviderHTTPError as again:
-                    if (number == len(pauses)
-                            or getattr(again, 'status_code', None) not in KIE_OUTAGE_STATUSES):
-                        raise
-                    exc = again
+            backup = None
+            if fallback[0] == 'kie':
+                # A same-family Claude model on Kie answers at once more often
+                # than the same model after a pause (owner request 23.12.2026).
+                backup = _kie_backup_model(model_id, messages, timeout, fallback[1], temperature,
+                                           response_format)
+            if backup is not None:
+                text, usage = backup
+            else:
+                route, api_key, pause = fallback
+                text, usage = _retry_after_outage(provider, model_id, messages, timeout, api_key, temperature,
+                                                  response_format, route, pause, outage_pauses, exc)
     except urllib.error.HTTPError as exc:
         # Keep only non-sensitive structured identifiers; never return provider
         # messages, response bodies, prompts, or authorization material.
