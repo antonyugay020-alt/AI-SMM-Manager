@@ -909,6 +909,7 @@ def run_quality_cycle(request, result, context, *, reviewer=review_text,
             'reason': 'Пустой результат нельзя принять или сохранить.'}}
     reviews = []
     working_draft=draft
+    reviewed_draft=draft  # the text the latest verdict in `reviews` was given
     try:
         verdict = reviewer(request, draft, context, model=model,
                            reviewer_models=reviewer_models, report=report)
@@ -1008,6 +1009,7 @@ def run_quality_cycle(request, result, context, *, reviewer=review_text,
         verdict2['revision_author_model'] = roles.revision_author
         verdict2['revision_role_policy'] = roles.reason
         reviews.append(verdict2)
+        reviewed_draft=revised
         if verdict2.get('pass'):
             return {**result, 'answer': revised, 'quality_review': {
                 **verdict2, 'attempts': 2, 'repair_applied': True,
@@ -1033,6 +1035,7 @@ def run_quality_cycle(request, result, context, *, reviewer=review_text,
             verdict3['revision_author_model'] = roles.revision_author
             verdict3['revision_role_policy'] = roles.reason
             reviews.append(verdict3)
+            reviewed_draft = revised2
             previous = [*verdict['issues'], *verdict2['issues']]
             if verdict3.get('pass'):
                 return {**result, 'answer': revised2, 'quality_review': {
@@ -1047,7 +1050,7 @@ def run_quality_cycle(request, result, context, *, reviewer=review_text,
                                    'previous_issues': verdict['issues']}}
     except Exception as exc:
         latest=reviews[-1] if reviews else {}
-        if working_draft!=draft:
+        if working_draft!=reviewed_draft:
             # Retain a completed correction if its subsequent review failed.
             # No verdict on the old draft can certify these new bytes.
             latest={**latest,'checks':dict.fromkeys(CHECKS,False),'review_state':'unavailable',
