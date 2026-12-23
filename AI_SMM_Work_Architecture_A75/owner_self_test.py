@@ -1069,6 +1069,16 @@ class Session:
         except Exception:
             pass
         self.pump(10)
+        # Owner rc12 run: a worker still running at exit ended the session with a
+        # Qt fatal error (0xC0000409). Let every QThread finish first.
+        from qt_worker_lifecycle import wait_all_qthreads
+        for _ in range(12):
+            if not wait_all_qthreads(5.0):
+                break
+            self.pump(5)
+        left = wait_all_qthreads(0.0)
+        if left and getattr(self, '_diag', None) is not None:
+            self._diag.write(f'при закрытии ещё работают потоки Qt: {left}')
 
     # ------------------------------------------------------------ сессия 2
     def run_restart(self):

@@ -78,3 +78,42 @@ def drain_finished_workers(qapp, app, timeout_seconds=10):
         if time.monotonic() >= deadline:
             return False
         time.sleep(.025)
+
+
+def running_qthreads():
+    """Every QThread object still running, wherever it is referenced."""
+    import gc
+    try:
+        from PySide6.QtCore import QThread
+    except Exception:
+        return []
+    found = []
+    for obj in gc.get_objects():
+        try:
+            if isinstance(obj, QThread) and obj is not QThread.currentThread() and obj.isRunning():
+                found.append(obj)
+        except Exception:  # deleted C++ object or a proxy that cannot be inspected
+            continue
+    return found
+
+
+def wait_all_qthreads(timeout_seconds=30.0):
+    """Wait for running QThreads before the interpreter tears them down.
+
+    Owner rc12 run: the session ended with Qt fatal «QThread: Destroyed while
+    thread is still running» (exit 0xC0000409) because a worker was still
+    finishing when Python exited.  Returns the number still running."""
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    pending = running_qthreads()
+    for thread in pending:
+        try:
+            thread.requestInterruption()
+        except Exception:
+            pass
+    for thread in pending:
+        left = max(0, int((deadline - time.monotonic()) * 1000))
+        try:
+            thread.wait(left)
+        except Exception:
+            continue
+    return len(running_qthreads())

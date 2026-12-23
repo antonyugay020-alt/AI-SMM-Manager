@@ -2667,6 +2667,10 @@ class Studio(QMainWindow):
         # Neither export nor rollback may cross that transaction boundary.
         if self.db.in_transaction and not getattr(self.db, '_result_depth', 0):
             raise RuntimeError('Сохранение AI-документа заблокировано: чужая транзакция SQLite')
+        if kind=='bundle':
+            # A local compound task that fell back to one document (owner rc12
+            # run): pick the section from the instruction, as without a kind.
+            kind=None
         if kind is not None:
             if kind not in ('strategy','calendar','plans','tasks','analytics'):
                 raise ValueError('Неизвестный раздел документа')
@@ -5607,4 +5611,6 @@ if __name__ == '__main__':
     window = Studio()
     window.showMaximized()
     QTimer.singleShot(0, window._recover_committed_document_exports)
+    from qt_worker_lifecycle import wait_all_qthreads
+    app.aboutToQuit.connect(lambda: wait_all_qthreads(30.0))
     sys.exit(app.exec())
