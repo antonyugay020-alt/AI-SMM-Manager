@@ -69,7 +69,7 @@ class SupportReport(unittest.TestCase):
  def test_model_trace_contains_full_prompt_schema_response_and_usage(self):
   p={'model':'fixture:8b','stream':False,'format':'json','messages':[{'role':'user','content':'FULL_MODEL_TASK '+self.key}]}
   response={'message':{'content':'{"answer":"FULL_MODEL_RESPONSE"}'},'eval_count':42,'usage':{'total_tokens':99}}
-  with patch.dict(os.environ,{'OPENAI_API_KEY':self.key}),dr.capture_task(self.workspace,'EXACT TASK'),patch('urllib.request.urlopen',return_value=io.BytesIO(json.dumps(response).encode())):
+  with patch.dict(os.environ,{'OPENAI_API_KEY':self.key,'AI_SMM_ENABLE_OPENAI_API':'1'}),dr.capture_task(self.workspace,'EXACT TASK'),patch('urllib.request.urlopen',return_value=io.BytesIO(json.dumps(response).encode())):
    out=request_chat(p,stage='full trace',attempts=1)
   self.assertEqual(out['message']['content'],response['message']['content']);log=(self.workspace/'drafts/application_events.jsonl').read_text()
   self.assertNotIn(self.key,log)
@@ -97,7 +97,7 @@ class SupportReport(unittest.TestCase):
   from text_providers import call_text
   response={'choices':[{'message':{'content':'Reply '+self.key}}],'usage':{'total_tokens':17}}
   with dr.capture_task(self.workspace,'Cloud task'),patch('urllib.request.urlopen',return_value=io.BytesIO(json.dumps(response).encode())):
-   call_text('openai/gpt-6-luna',[],environ={'OPENAI_API_KEY':self.key})
+   call_text('openai/gpt-6-luna',[],environ={'OPENAI_API_KEY':self.key,'AI_SMM_ENABLE_OPENAI_API':'1'})
   log=(self.workspace/'drafts/application_events.jsonl').read_text();self.assertNotIn(self.key,log);self.assertNotIn('Reply ',log);self.assertIn('cloud_transport_metadata',log);self.assertNotIn('cloud_transport_body',log)
  def test_transient_error_details_survive_successful_retry_without_changing_policy(self):
   response=io.BytesIO(json.dumps({'message':{'content':'successful retry'}}).encode())

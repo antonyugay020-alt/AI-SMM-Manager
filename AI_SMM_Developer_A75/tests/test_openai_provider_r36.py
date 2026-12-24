@@ -48,7 +48,7 @@ class OpenAIProviderR36Tests(unittest.TestCase):
         with patch('urllib.request.urlopen', fake_urlopen):
             result = text_providers.call_text(
                 'openai/gpt-6-luna', [{'role': 'user', 'content': 'mock test'}],
-                environ={'OPENAI_API_KEY': 'mock-only'}, response_format='json_object')
+                environ={'OPENAI_API_KEY': 'mock-only', 'AI_SMM_ENABLE_OPENAI_API': '1'}, response_format='json_object')
 
         self.assertEqual(observed['url'], 'https://api.openai.com/v1/chat/completions')
         self.assertEqual(observed['body']['response_format'], {'type': 'json_object'})

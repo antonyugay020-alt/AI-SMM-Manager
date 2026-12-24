@@ -401,6 +401,9 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
     key_name = _KEYS[provider]
     route = 'direct'
     if provider == 'openai':
+        # rc16: no text request reaches OpenAI unless it is switched on explicitly.
+        if str(env.get('AI_SMM_ENABLE_OPENAI_API', '')).strip() != '1':
+            raise RuntimeError('Обращения к OpenAI выключены (AI_SMM_ENABLE_OPENAI_API); облачный запрос не отправлен')
         from cloud_credentials import get_openai_key
         api_key = get_openai_key(environ=environ)
     elif provider == 'anthropic':

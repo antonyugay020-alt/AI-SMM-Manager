@@ -57,7 +57,7 @@ class CredentialsTests(unittest.TestCase):
         def fake_chat_request(provider, model_id, messages, timeout, api_key, temperature, response_format=None):
             seen.update(provider=provider, key=api_key)
             return 'OK',{}
-        with mockpatch.dict(os.environ,{'OPENAI_API_KEY':''}),mockpatch.object(text_providers,'_chat_request',side_effect=fake_chat_request):
+        with mockpatch.dict(os.environ,{'OPENAI_API_KEY':'','AI_SMM_ENABLE_OPENAI_API':'1'}),mockpatch.object(text_providers,'_chat_request',side_effect=fake_chat_request):
             r=text_providers.call_text('openai/test-model',[{'role':'user','content':'hi'}])
             self.assertEqual(os.environ['OPENAI_API_KEY'],'')
         self.assertEqual(seen,{'provider':'openai','key':'unique-test-key'})
@@ -75,7 +75,8 @@ class CredentialsTests(unittest.TestCase):
 
     def test_key_not_serialized_into_provider_exception(self):
         set_openai_key('secret-test-key-345')
-        with patch.object(text_providers,'_chat_request',side_effect=RuntimeError('provider error')):
+        with patch.object(text_providers,'_chat_request',side_effect=RuntimeError('provider error')), \
+                patch.dict(os.environ,{'AI_SMM_ENABLE_OPENAI_API':'1'}):
             with self.assertRaisesRegex(RuntimeError,'provider error') as exc:
                 text_providers.call_text('openai/test-model',[])
         self.assertNotIn('secret-test-key-345',str(exc.exception))

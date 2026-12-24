@@ -28,5 +28,28 @@ class WriterTokenLimit(unittest.TestCase):
         self.assertEqual(sent['max_tokens'], 64000)
 
 
+class NoOpenAIWithoutOptIn(unittest.TestCase):
+    """Owner 24.12.2026: $16 billed on OpenAI. The chat must never go there by default."""
+
+    def test_default_chat_model_is_local(self):
+        import central_dialogue_transport as cdt
+        self.assertEqual(cdt.default_central_model({}), 'qwen3:8b')
+        self.assertEqual(cdt.default_central_model({'OPENAI_API_KEY': 'sk-test'}), 'qwen3:8b')
+
+    def test_openai_text_call_is_blocked_without_opt_in(self):
+        import urllib.request
+        with mock.patch.object(urllib.request, 'urlopen', side_effect=AssertionError('must not send')):
+            with self.assertRaises(RuntimeError) as ctx:
+                tp.call_text('openai/gpt-5', [{'role': 'user', 'content': 'x'}],
+                             environ={'OPENAI_API_KEY': 'sk-test'})
+        self.assertIn('OpenAI выключены', str(ctx.exception))
+
+    def test_local_assistant_models_do_not_use_openai(self):
+        import assistant_cloud
+        with mock.patch.object(assistant_cloud, 'anthropic_key_present', lambda environ=None: False):
+            models = assistant_cloud.assistant_models(None, 'p', environ={'OPENAI_API_KEY': 'sk-test'})
+        self.assertFalse(models['central'].startswith('openai/'))
+
+
 if __name__ == '__main__':
     unittest.main()

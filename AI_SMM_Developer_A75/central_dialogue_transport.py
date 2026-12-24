@@ -44,7 +44,10 @@ def default_central_model(env=None):
             model = token.strip()
             if model.casefold().startswith('openai/') and model[7:].strip():
                 return model
-    return 'openai/gpt-5'
+    # rc16, owner decision 24.12.2026: without an explicit opt-in the chat never
+    # goes to OpenAI. Local mode and the time before cloud consent use Ollama
+    # (an OpenAI key saved for the photo editor had been billed for GPT-5 chat).
+    return str(env.get('AI_SMM_LOCAL_DIALOGUE_MODEL') or 'qwen3:8b').strip() or 'qwen3:8b'
 
 
 def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=None):
