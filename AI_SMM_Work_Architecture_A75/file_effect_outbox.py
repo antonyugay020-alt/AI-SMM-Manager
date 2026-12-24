@@ -17,6 +17,8 @@ from uuid import uuid4
 from durable_json import atomic_write_json
 from project_file_boundary import require_managed_file
 
+RECEIPT_MAX_CHARS = 8_000_000
+
 _RECEIPT = re.compile(r'text_receipt_(?:task_[0-9a-f]{32}|[0-9a-f]{16})\.json\Z')
 _PENDING = re.compile(r'pending_text_(?:task_[0-9a-f]{32}|[0-9a-f]{16})\.json\Z')
 _KINDS = ('export_document', 'verify_receipt', 'clear_pending')
@@ -83,7 +85,10 @@ def queue_document_completion(db, *, project_id, artifact_id, content, request,
             receipt_data.get('request') != request or receipt_data.get('saved_and_read_back') is not False):
         raise ValueError('Данные подтверждения не соответствуют исходному документу')
     encoded = json.dumps(receipt_data, ensure_ascii=False, separators=(',', ':'))
-    if len(encoded) > 250_000:
+    # Owner rc16 run (24.12.2026): the full review trace of a long storyboard
+    # document (163 checked fragments) exceeded the old 250 KB cap and the saved
+    # document was rolled back. The cap only guards against runaway data.
+    if len(encoded) > RECEIPT_MAX_CHARS:
         raise ValueError('Слишком большой файл подтверждения')
     install(db)
     for kind in _KINDS:
