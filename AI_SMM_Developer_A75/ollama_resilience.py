@@ -108,7 +108,7 @@ def _decode_response_contract(result, payload, stage, *, wrapped_result=False, r
         arguments = function.get('arguments')
         if isinstance(arguments, str):
             try:
-                arguments = json.loads(arguments)
+                arguments = json.loads(arguments, strict=False)
             except ValueError as exc:
                 raise StructuredResponseError(stage, str(exc), raw) from exc
         parameters=next(t['function']['parameters'] for t in payload['tools']
@@ -145,7 +145,14 @@ def _decode_response_contract(result, payload, stage, *, wrapped_result=False, r
     try:
         value=json.loads(text)
     except ValueError as exc:
-        raise StructuredResponseError(stage, str(exc), raw) from exc
+        # Owner rc17 run (24.12.2026): Claude put a raw line break inside a JSON
+        # string of a long storyboard. Accept literal control characters in
+        # strings and re-encode, so the values stay exactly as the model wrote them.
+        try:
+            value=json.loads(text, strict=False)
+        except ValueError:
+            raise StructuredResponseError(stage, str(exc), raw) from exc
+        text=json.dumps(value, ensure_ascii=False)
     _validate_response_root(value,contract,stage,raw)
     return {**result, 'message': {**message, 'content': text}}, False
 
