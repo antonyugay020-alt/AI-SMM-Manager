@@ -23,6 +23,16 @@ ANTHROPIC_REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
 # Models whose refusals can be re-run server-side on a fallback model.
 _ANTHROPIC_SERVER_FALLBACK = frozenset({'claude-sonnet-5-5', 'claude-opus-5-5'})
 _ANTHROPIC_MAX_TOKENS = 16000
+# Owner rc15 run (23.12.2026): Claude Sonnet 5.5 spent almost all 16 000 tokens on
+# its (hidden) adaptive thinking and stopped at max_tokens after 1 552 characters
+# of the shooting-tasks document. Writers get room for thinking plus a long
+# document; only the tokens actually used are billed.
+_ANTHROPIC_WRITER_MAX_TOKENS = 64000
+_ANTHROPIC_WRITERS = frozenset({'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-5'})
+
+
+def anthropic_max_tokens(model_id: str) -> int:
+    return _ANTHROPIC_WRITER_MAX_TOKENS if model_id in _ANTHROPIC_WRITERS else _ANTHROPIC_MAX_TOKENS
 _GROQ_FREE_MODELS = frozenset({'openai/gpt-oss-20b','openai/gpt-oss-120b',
                                'qwen/qwen3.8-27b'})
 _GEMINI_FREE_MODELS = frozenset({'gemini-3.1-flash-lite'})
@@ -149,7 +159,7 @@ def _anthropic_request(model_id, messages, timeout, api_key, response_format=Non
     from claude_route import final_message
     system, turns = _anthropic_messages(messages, response_format)
     client = _make_anthropic_client(api_key, timeout, route)
-    params = {'model': model_id, 'max_tokens': _ANTHROPIC_MAX_TOKENS, 'messages': turns}
+    params = {'model': model_id, 'max_tokens': anthropic_max_tokens(model_id), 'messages': turns}
     if system:
         params['system'] = system
     # No temperature: current Claude models reject non-default sampling values.
