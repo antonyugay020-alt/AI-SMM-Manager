@@ -1,7 +1,7 @@
 {
-  "status": "RELEASE_CANDIDATE",
+  "status": "RELEASE",
   "target": "1.0",
-  "updated": "2026-12-21",
+  "updated": "2026-12-24",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
     "current": 11,
@@ -52,5 +52,13 @@
     "notes": [
       "project_knowledge.py is not imported anywhere (pre-existing); the project description reaches the model through dialogue_runtime and agent_runtime instead"
     ]
+  },
+  "release": {
+    "version": "1.0",
+    "tested_candidate": "1.0-rc18",
+    "tested_commit": "78773a3a11a8473710daeb598e839a99342b71fe",
+    "owner_self_test": "2026-12-24, RTX 2080: 17/17 PASS",
+    "owner_checklist": "2026-12-24: all 10 items PASS (owner decision)",
+    "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP"
   }
 }

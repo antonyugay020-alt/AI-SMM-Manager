@@ -132,3 +132,17 @@ def test_release_named_candidate_matches_version_and_ships_checklist(tmp_path):
     assert not any('/test_' in n for n in names)
     assert set(release_guard.RELEASE_CHECKS) >= {'regression_linux_windows', 'graph_links', 'owner_project_intake'}
     assert len(release_guard.RELEASE_CHECKS) == 12
+
+
+def test_final_release_evidence_matches_exact_sources(tmp_path):
+    """The committed owner evidence must bind the exact packaged sources (fail closed)."""
+    import json, sys
+    from build_candidate import build, source_fingerprint, SOURCE, ROOT
+    sys.path.insert(0, str(SOURCE))
+    from version_info import APP_VERSION
+    if '-' in APP_VERSION:
+        return  # candidates are never built with the release profile
+    evidence = ROOT / 'ci' / f'release_evidence_{APP_VERSION}.json'
+    assert json.loads(evidence.read_text(encoding='utf-8'))['source_fingerprint'] == source_fingerprint()
+    report = build(tmp_path / 'final', f'AI_SMM_Manager_{APP_VERSION}.zip', 'release', evidence)
+    assert report['release_status'] == 'RELEASE_APPROVED'

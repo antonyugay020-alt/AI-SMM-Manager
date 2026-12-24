@@ -3,7 +3,9 @@ name: AI SMM / Release build
 # Decision Q13: every build is a ZIP in GitHub Releases. A tag v<version>
 # (version_info.APP_VERSION, e.g. v1.0-rc1) runs the full regression first and
 # publishes only when it is green. Candidates (rcN, preview-N) are pre-releases
-# with the NOT_RELEASE profile; the owner checklist decides on 1.0.
+# with the NOT_RELEASE profile. A final version (no -rc/-preview) is built with
+# the release profile only when ci/release_evidence_<version>.json records the
+# owner checklist for the exact sources; it is published as a normal release.
 # The «Run workflow» button (Actions → AI SMM / Release build, branch main)
 # does the same without a local git: it creates the tag v<version> itself on
 # the tested main commit when the release is published.
@@ -56,14 +58,25 @@ jobs:
             exit 2
           fi
           case "$version" in
-            *-rc*|*-preview*) ;;
-            *) echo "Final $version needs the owner release evidence (release_guard --mode release); not built here" >&2
-               exit 2 ;;
+            *-rc*|*-preview*) final=false ;;
+            *) final=true
+               if [ ! -f "ci/release_evidence_$version.json" ]; then
+                 echo "Final $version needs ci/release_evidence_$version.json (owner checklist)" >&2
+                 exit 2
+               fi ;;
           esac
+          echo "final=$final" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Build, verify and clean-unpack the ZIP
-        run: python ci/build_candidate.py --release-name --output release_out
+        env:
+          FINAL: ${{ steps.version.outputs.final }}
+        run: |
+          if [ "$FINAL" = "true" ]; then
+            python ci/build_candidate.py --release --output release_out
+          else
+            python ci/build_candidate.py --release-name --output release_out
+          fi
       - name: Checksums
         run: |
           cd release_out
@@ -74,10 +87,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          FINAL: ${{ steps.version.outputs.final }}
         run: |
           # --target is the exact commit the regression tested; with the button
           # the tag is created here, after the green regression.
-          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+          kind=--prerelease
+          if [ "$FINAL" = "true" ]; then kind=--latest; fi
+          gh release create "$TAG" "$kind" --target "$GITHUB_SHA" \
             --title "AI SMM Manager $VERSION" \
             --notes-file AI_SMM_Work_Architecture_A75/RELEASE_NOTES.md \
             release_out/AI_SMM_Manager_*.zip \
