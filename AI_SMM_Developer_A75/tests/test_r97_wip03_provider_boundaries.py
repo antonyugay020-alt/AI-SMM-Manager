@@ -26,7 +26,7 @@ class ProviderBoundaryRegressions(TestCase):
         with patch('urllib.request.urlopen', side_effect=failure):
             with self.assertRaises(ProviderHTTPError) as raised:
                 call_text('openai/example', [{'role': 'user', 'content': 'ping'}],
-                          environ={'OPENAI_API_KEY': 'fixture_only'})
+                          environ={'OPENAI_API_KEY': 'fixture_only', 'AI_SMM_ENABLE_OPENAI_API': '1'})
         self.assertEqual(raised.exception.status_code, 429)
         self.assertEqual(raised.exception.provider_error_code, 'rate_limit_exceeded')
 
