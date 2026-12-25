@@ -460,6 +460,30 @@ def _quote_options(sources, issue, *, limit=24, authoritative_only=False):
             for index, (_, source_id, quote) in enumerate(options[:limit], 1)}
 
 
+REVIEW_PARALLELISM_LIMIT = 4
+
+
+def review_parallelism(model, jobs):
+    """How many review requests may run at once for this model.
+
+    Cloud models take up to four parallel requests; local Ollama models take
+    one. AI_SMM_REVIEW_PARALLELISM=1 switches parallel review off.
+    """
+    import os
+    from text_providers import parse_cloud_model
+    try:
+        cloud=parse_cloud_model(str(model or '')) is not None
+    except ValueError:
+        cloud=False
+    if not cloud or jobs<2:
+        return 1
+    try:
+        limit=int(os.environ.get('AI_SMM_REVIEW_PARALLELISM','') or REVIEW_PARALLELISM_LIMIT)
+    except ValueError:
+        limit=REVIEW_PARALLELISM_LIMIT
+    return max(1,min(limit,REVIEW_PARALLELISM_LIMIT,jobs))
+
+
 def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
                                 model: str = 'qwen3:8b',
                                 endpoint: str = 'http://127.0.0.1:11434/api/chat',
@@ -663,13 +687,14 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
         return decision,''
 
     batch_size=8
-    for start in range(0,len(valid_findings),batch_size):
-        batch=valid_findings[start:start+batch_size]
-        batch_number=start//batch_size+1
+    batches=[valid_findings[i:i+batch_size] for i in range(0,len(valid_findings),batch_size)]
+    # One shared map: finding IDs are unique, and validate_decision reads it.
+    quote_maps={}
+
+    def fetch_batch(batch_number,batch):
         if report:
             report('source_adjudication_batch_started',batch=batch_number,findings=len(batch),
                    source_count=len(sources))
-        quote_maps={}
         claim_rows=[];options=[]
         for finding_id,item in batch:
             # Business-fact decisions may cite only source spans that the host
@@ -697,8 +722,7 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
             'conflicts':list(ledger.conflicts)}
         serialized=json.dumps(payload,ensure_ascii=False)
         if len(serialized)>48000:
-            block_batch(batch,'Полный набор подтверждённых источников и утверждений превышает бюджет; источники не обрезаны')
-            continue
+            return {'blocked':'Полный набор подтверждённых источников и утверждений превышает бюджет; источники не обрезаны'}
         finding_ids=[ident for ident,_ in batch]
         # Each decision is an object property keyed by the host finding ID.
         # Its quote enum is local to that finding. This makes a quote from a
@@ -775,7 +799,7 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
                         ident=row.get('finding_id')
                         if ident in normalized:
                             duplicate.append(ident)
-                        elif ident in quote_maps:
+                        elif ident in finding_ids:
                             normalized[ident]=row
                     value={'decisions':normalized,'_duplicate_ids':duplicate}
                 if not isinstance(value,dict) or not isinstance(value.get('decisions'),dict):
@@ -803,7 +827,29 @@ def adjudicate_factual_findings(request: str, findings: list[dict[str, Any]], *,
                 report('source_adjudication_contract_invalid',batch=batch_number,attempt=attempt+1,
                     findings=list(pending_ids),errors=decision_errors,
                     retained_decisions=len(accepted_decisions))
-        value={'decisions':{**last_decisions,**accepted_decisions}}
+        return {'accepted':accepted_decisions,'last':last_decisions,'errors':decision_errors}
+
+    # 1.1 (owner decision 25.12.2026): cloud reviewers answer several batches
+    # at once. Decisions are still applied below in batch order, so the result
+    # does not depend on which answer arrived first. A local model keeps one
+    # request at a time: an 8 GB card cannot serve parallel generations.
+    workers=review_parallelism(model,len(batches))
+    jobs=list(enumerate(batches,1))
+    if workers>1:
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures=[pool.submit(contextvars.copy_context().run,fetch_batch,number,batch)
+                     for number,batch in jobs]
+            fetched_all=[future.result() for future in futures]
+    else:
+        fetched_all=[fetch_batch(number,batch) for number,batch in jobs]
+    for (batch_number,batch),fetched in zip(jobs,fetched_all):
+        if 'blocked' in fetched:
+            block_batch(batch,fetched['blocked'])
+            continue
+        accepted_decisions=fetched['accepted'];decision_errors=fetched['errors']
+        value={'decisions':{**fetched['last'],**accepted_decisions}}
 
         by_id=value['decisions']
         for finding_id,original in batch:

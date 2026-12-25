@@ -27,6 +27,11 @@ TEXT_PRICES = {
     # Backups (rc13): estimated at the closest listed rates until Kie reports credits.
     'kie/claude-sonnet-5': (0.80, 4.00),
     'kie/claude-haiku-4-5': (0.40, 2.00),
+    # DeepInfra (1.1, Q30): list prices from its models API, 25.12.2026.
+    'deepinfra/deepseek-ai/deepseek-v4.1-flash': (0.14, 0.42),
+    'deepinfra/deepseek-ai/deepseek-v3.2': (0.26, 0.38),
+    'deepinfra/qwen/qwen3.8-flash': (0.113, 0.382),
+    'deepinfra/qwen/qwen4-35b-a3b': (0.06, 0.36),
 }
 KIE_USD_PER_CREDIT = 0.005
 
@@ -86,7 +91,7 @@ def record_usage(provider, model, *, cost_usd=None, purpose='', **counts) -> dic
 
 
 def record_text_usage(provider, model_id, usage, purpose='') -> dict | None:
-    if not isinstance(usage, dict) or provider not in ('anthropic', 'openai', 'kie'):
+    if not isinstance(usage, dict) or provider not in ('anthropic', 'openai', 'kie', 'deepinfra'):
         return None
     inp = int(usage.get('input_tokens') or usage.get('prompt_tokens') or 0)
     out = int(usage.get('output_tokens') or usage.get('completion_tokens') or 0)
