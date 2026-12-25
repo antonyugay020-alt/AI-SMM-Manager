@@ -1437,8 +1437,20 @@ def parse(argv=None):
     return p.parse_args(argv)
 
 
+def open_key_store():
+    """Read saved keys the way the program does (1.1-rc3).
+
+    The program opens the Windows Credential Manager in app.main(); the
+    self-test builds its window without app.main(), so until rc3 it saw only
+    keys from environment variables and missed keys saved in the program.
+    """
+    from cloud_credentials import enable_keyring_store
+    return enable_keyring_store()
+
+
 def main(argv=None):
     args = parse(argv)
+    open_key_store()
     if args.session:
         return run_session(args)
     return orchestrate(args)
