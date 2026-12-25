@@ -16,7 +16,13 @@ from provider_errors import ProviderHTTPError
 
 _KEYS = {'groq': 'GROQ_API_KEY', 'openrouter': 'OPENROUTER_API_KEY',
          'gemini': 'GEMINI_API_KEY', 'openai': 'OPENAI_API_KEY',
-         'anthropic': 'ANTHROPIC_API_KEY', 'kie': 'KIE_AI_API_KEY'}
+         'anthropic': 'ANTHROPIC_API_KEY', 'kie': 'KIE_AI_API_KEY',
+         'deepinfra': 'DEEPINFRA_API_KEY'}
+# Version 1.1 (Q30, owner decision 25.12.2026): DeepInfra serves cheap text
+# chores and the second text reviewer. Only models checked on the reviewer
+# controls are accepted; the list grows only after a measured comparison.
+DEEPINFRA_TEXT_MODELS = frozenset({'deepseek-ai/DeepSeek-V4.1-Flash', 'deepseek-ai/DeepSeek-V3.2',
+                                   'Qwen/Qwen3.8-Flash', 'Qwen/Qwen4-35B-A3B'})
 # Решения Q10/Q11: автор текстов — Claude Sonnet 5.5, проверяющий — Claude Haiku 5.5.
 ANTHROPIC_AUTHOR_MODEL = 'anthropic/claude-sonnet-5-5'
 ANTHROPIC_REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
@@ -55,6 +61,8 @@ def parse_cloud_model(model: str):
         from claude_route import KIE_TEXT_MODELS
         if model_id not in KIE_TEXT_MODELS:
             raise ValueError('Для Kie задавайте проверенную текстовую модель, например kie/gpt-6-2-sol')
+    if provider == 'deepinfra' and model_id not in DEEPINFRA_TEXT_MODELS:
+        raise ValueError('Для DeepInfra задавайте проверенную модель, например deepinfra/deepseek-ai/DeepSeek-V4.1-Flash')
     if provider == 'gemini' and model_id not in _GEMINI_FREE_MODELS:
         raise ValueError('Для бесплатного Gemini разрешена только gemini-3.1-flash-lite')
     return provider, model_id
@@ -275,6 +283,8 @@ def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
         url = 'https://api.openai.com/v1/chat/completions'
     elif provider == 'groq':
         url = 'https://api.groq.com/openai/v1/chat/completions'
+    elif provider == 'deepinfra':
+        url = 'https://api.deepinfra.com/v1/openai/chat/completions'
     else:
         url = 'https://openrouter.ai/api/v1/chat/completions'
     body = {'model': model_id, 'messages': messages}
@@ -284,7 +294,7 @@ def _chat_request(provider, model_id, messages, timeout, api_key, temperature,
     # chat models.
     if provider != 'openai':
         body['temperature'] = temperature
-    if provider == 'openai' and response_format == 'json_object':
+    if provider in ('openai', 'deepinfra') and response_format == 'json_object':
         body['response_format'] = {'type': 'json_object'}
     headers = {'Authorization': 'Bearer ' + api_key,
                'Content-Type': 'application/json'}
@@ -411,9 +421,9 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
         route, api_key = claude_credentials(environ)
         if not api_key:
             raise RuntimeError('Не задан ключ Claude (ключ Kie или ANTHROPIC_API_KEY); облачный запрос не отправлен')
-    elif provider == 'kie':
+    elif provider in ('kie', 'deepinfra'):
         from cloud_credentials import get_api_key
-        api_key = get_api_key('kie', environ=environ)
+        api_key = get_api_key(provider, environ=environ)
     else:
         api_key = str(env.get(key_name, '') or '').strip()
     if not api_key:

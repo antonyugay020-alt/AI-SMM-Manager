@@ -16,6 +16,7 @@ _SOURCE_TEXT = {'session': 'введён в этой сессии', 'environment
                 'keyring': 'сохранён в диспетчере учётных данных Windows', '': 'не задан'}
 _HINTS = {'anthropic': 'Claude: автор текстов, ассистент, поиск в сети. Ключ: console.anthropic.com',
           'kie': 'Kie.ai: генеративные правки фото и видео. Ключ: kie.ai → API Key',
+          'deepinfra': 'DeepInfra: дешёвый второй проверяющий текстов и простые задачи (хэштеги, разбор файлов). Ключ: deepinfra.com → API Keys',
           'openai': 'OpenAI: необязательный облачный редактор изображений.'}
 
 
@@ -43,7 +44,7 @@ class ApiKeysDialog(QDialog):
         layout.addWidget(QLabel('Ключи не попадают в файлы проектов, логи и отчёты.'
                                 + ('' if store else '\nХранилище Windows недоступно: ключ действует до закрытия программы.')))
         self.rows = {}
-        for provider in ('anthropic', 'kie', 'openai'):
+        for provider in ('anthropic', 'kie', 'deepinfra', 'openai'):
             box = QGroupBox(PROVIDER_TITLES[provider])
             inner = QVBoxLayout(box)
             inner.addWidget(QLabel(_HINTS[provider]))

@@ -8,7 +8,7 @@ from text_providers import is_ollama_cloud_tag, parse_cloud_model
 def model_family(name):
     value = str(name).strip().casefold()
     provider, sep, model_id = value.partition('/')
-    if sep and provider in ('openai','groq','openrouter','gemini'):
+    if sep and provider in ('openai','groq','openrouter','gemini','deepinfra'):
         # A different transport/provider is not an independent model voice.
         value=model_id.rsplit('/',1)[-1]
     value=value.split(':',1)[0]
