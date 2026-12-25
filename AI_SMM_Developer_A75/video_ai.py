@@ -178,7 +178,7 @@ def confirmation_text(quotes) -> str:
         else:
             lines.append(f'• Повышение разрешения до {q.resolution.upper().replace("P", "p")} '
                          f'({_num(q.seconds)} с): около ${q.usd:.2f}')
-    lines += ['', f'Итого около ${sum(q.usd for q in quotes):.2f}. Нейросеть работает 3–10 минут.',
+    lines += ['', f'Итого около ${sum(q.usd for q in quotes):.2f}. Нейросеть работает 5–20 минут.',
               'Если Kling не справится с отрезком до 10 с, программа попробует Wan 2.7 (дешевле за секунду). '
               'Неудачные задачи Kie не оплачиваются. Исходник не изменяется.']
     return '\n'.join(lines)
@@ -284,7 +284,7 @@ def generative_edit(source, step, work, *, approved_usd, client, info=None, run=
     piece = cut(source, begin, finish, work / 'ai_fragment.mp4', run)
     notify('Загружаю отрезок в Kie…')
     url = client.upload(piece)
-    notify('Нейросеть Kling меняет видео. Обычно это 3–10 минут…')
+    notify('Нейросеть Kling меняет видео. Обычно это 5–20 минут…')
     try:
         result = _run_task(client, EDIT_MODEL, _edit_input(EDIT_MODEL, step.prompt, url, resolution),
                            approved_usd, EDIT_TIMEOUT_S, 'video edit', notify)

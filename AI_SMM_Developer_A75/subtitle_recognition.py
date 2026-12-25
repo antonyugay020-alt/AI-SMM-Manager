@@ -42,6 +42,9 @@ def recognise(wav, model_name, device, *, limit, run=subprocess.run):
 
 def _main(argv):
     wav, model_name, device = argv[1], argv[2], argv[3]
+    if device == 'cuda':
+        import cuda_runtime
+        cuda_runtime.activate()
     from faster_whisper import WhisperModel
     from video_extras import read_wav_16k
     model = WhisperModel(model_name, device=device, compute_type='float16' if device == 'cuda' else 'int8')

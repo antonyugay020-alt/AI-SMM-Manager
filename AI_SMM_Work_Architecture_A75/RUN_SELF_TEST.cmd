@@ -26,6 +26,8 @@ if not errorlevel 1 goto :start
 if errorlevel 1 goto :failed
 copy /y "requirements.txt" ".venv\requirements.installed" >nul
 :start
+rem Once per PC: CUDA libraries for speech recognition on an NVIDIA card (shared folder).
+".venv\Scripts\python.exe" cuda_runtime.py --ensure
 rem Autonomous owner self-test: the program drives itself through the 1.0 checklist.
 chcp 65001 >nul
 ".venv\Scripts\python.exe" owner_self_test.py %*

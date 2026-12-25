@@ -221,6 +221,9 @@ class Transcriber:
                     'чтобы зависимости установились.') from exc
             factory = WhisperModel
         compute = 'float16' if device == 'cuda' else 'int8'
+        if device == 'cuda':
+            import cuda_runtime
+            cuda_runtime.activate()
         return factory(self.model_name, device=device, compute_type=compute)
 
     def load(self):

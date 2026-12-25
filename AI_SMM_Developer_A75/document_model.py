@@ -81,6 +81,19 @@ def _is_table_line(line: str) -> bool:
     return s.startswith('|') and len(re.findall(r'(?<!\\)\|', s)) >= 2
 
 
+def _bare_cells(line: str) -> list[str] | None:
+    """Cells of a table row written without the outer pipes («Показатель | Месяц 1»).
+
+    Owner run 1.1-rc5: Claude wrote the KPI table this way, and the «Цели и
+    KPI» and «Графики» views stayed empty.  Only a spaced pipe counts, so a
+    stray «|» in prose does not start a table."""
+    s = line.strip()
+    if not s or s.startswith('|') or not re.search(r'\s(?<!\\)\|\s', s):
+        return None
+    cells = [c.strip().replace('\\|', '|') for c in re.split(r'\s(?<!\\)\|\s', s)]
+    return cells if len(cells) >= 2 and all(cells) else None
+
+
 def _cells(line: str) -> list[str]:
     s = line.strip()
     if s.startswith('|'):
@@ -131,6 +144,22 @@ def tables(text: str) -> list[Table]:
             found.append(Table(header, rows, i, j, heading))
             i = j
             continue
+        header = _bare_cells(lines[i])
+        if header is not None:
+            j = i + 1
+            if j < len(lines) and _SEPARATOR.match(lines[j].strip().join('||')):
+                j += 1
+            rows = []
+            while j < len(lines):
+                row = _bare_cells(lines[j])
+                if row is None or len(row) != len(header):
+                    break
+                rows.append(row)
+                j += 1
+            if len(rows) >= 2:
+                found.append(Table(header, rows, i, j, heading))
+                i = j
+                continue
         i += 1
     return found
 
