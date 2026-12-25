@@ -1,5 +1,5 @@
 {
-  "status": "RELEASE_CANDIDATE",
+  "status": "RELEASE",
   "target": "1.1",
   "updated": "2026-12-25",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
@@ -60,5 +60,14 @@
     "owner_self_test": "2026-12-24, RTX 2080: 17/17 PASS",
     "owner_checklist": "2026-12-24: all 10 items PASS (owner decision)",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP"
+  },
+  "release": {
+    "version": "1.1",
+    "tested_candidate": "1.1-rc6",
+    "tested_commit": "2924948a59fe26c1fabdee0a336eaf9df1281a1e",
+    "owner_self_test": "2026-12-25, RTX 2080: 19/19 PASS",
+    "owner_checklist": "2026-12-25: all 10 items PASS (owner self-test 1.1-rc6, owner decision to release)",
+    "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
+    "previous_release": "1.0"
   }
 }
