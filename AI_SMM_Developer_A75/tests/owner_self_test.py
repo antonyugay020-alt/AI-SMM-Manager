@@ -184,6 +184,7 @@ def preflight(home: Path) -> dict:
     info['claude_route'] = claude_route() or ''
     info['claude_key'] = bool(info['claude_route'])   # Claude через Kie или напрямую
     info['kie_key'] = bool(get_api_key('kie'))
+    info.update(deepinfra_preflight())
     try:
         from hardware_profile import describe_profile, detect_hardware, select_profile
         hw = detect_hardware()
@@ -207,6 +208,33 @@ def preflight(home: Path) -> dict:
     except Exception:
         info['kie_price'] = None
     return info
+
+
+def deepinfra_preflight(call=None) -> dict:
+    """1.1: is the DeepInfra key visible, and does DeepInfra answer?"""
+    from cloud_credentials import get_api_key, key_source
+    from assistant_cloud import DEEPINFRA_MODEL, review_pool
+    out = {'deepinfra_key': bool(get_api_key('deepinfra')),
+           'deepinfra_source': {'keyring': 'диспетчер учётных данных Windows',
+                                'environment': 'переменная среды',
+                                'session': 'текущая сессия'}.get(key_source('deepinfra'), 'нет')}
+    try:
+        out['second_reviewer'] = review_pool()[1]
+    except Exception as exc:
+        out['second_reviewer'] = f'ошибка: {type(exc).__name__}'
+    if not out['deepinfra_key']:
+        out['deepinfra_check'] = 'не проверялся: ключа нет'
+        return out
+    if call is None:
+        from text_providers import _call_text as call
+    started = time.monotonic()
+    try:
+        reply = call(DEEPINFRA_MODEL, [{'role': 'user', 'content': 'Ответь одним словом: да'}], timeout=30)
+        text = str(((reply or {}).get('message') or {}).get('content') or '').strip()
+        out['deepinfra_check'] = f'отвечает ({time.monotonic() - started:.1f} с): {text[:20]}'
+    except Exception as exc:
+        out['deepinfra_check'] = f'ошибка: {type(exc).__name__}: {str(exc)[:160]}'
+    return out
 
 
 def cost_estimate(info) -> str:
@@ -1324,12 +1352,17 @@ def orchestrate(args) -> int:
     print('Тестовая папка (ваши проекты не трогаются):', run_dir, flush=True)
     info = preflight(home)
     print('\nПредпроверка:')
-    for key in ('version', 'claude_key', 'claude_route', 'kie_key', 'hardware', 'profile', 'whisper', 'ffmpeg', 'ollama_models',
+    for key in ('version', 'claude_key', 'claude_route', 'kie_key', 'deepinfra_key', 'deepinfra_source',
+                'deepinfra_check', 'second_reviewer', 'hardware', 'profile', 'whisper', 'ffmpeg', 'ollama_models',
                 'lama', 'voice', 'faster_whisper', 'piper'):
         print(f'  {key}: {info.get(key)}')
     if not info.get('claude_key'):
         print('\n!!! Ключ Claude не найден (нужен ключ Kie или Anthropic). Сохраните его: программа → кнопка режима в шапке чата → '
               '«Ключи API и расходы…». Без ключа основная часть теста не пройдёт.')
+    if not info.get('deepinfra_key'):
+        print('\nКлюч DeepInfra не найден: вторым проверяющим будет GPT 6.2 Sol через Kie. '
+              'Чтобы проверять DeepSeek, сохраните ключ: «Ключи API и расходы…» → DeepInfra → '
+              '«Запомнить в диспетчере учётных данных Windows» → «Сохранить ключ».')
     print('\nПримерная стоимость прогона:', cost_estimate(info))
     print('Время: 20–50 минут. Компьютер можно не трогать; окно программы будет работать само.')
     if not args.yes:
