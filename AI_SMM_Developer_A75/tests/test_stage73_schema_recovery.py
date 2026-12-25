@@ -17,7 +17,7 @@ class ModelSchemaNormalizationTests(unittest.TestCase):
     def test_release_version_visible(self):
         from version_info import APP_VERSION, STAGE_NUMBER, BUILD_LABEL
         self.assertGreaterEqual(STAGE_NUMBER,1)
-        self.assertRegex(APP_VERSION, r'^1\.0(-(rc|preview-)\d+)?$')
+        self.assertRegex(APP_VERSION, r'^1\.\d+(-(rc|preview-)\d+)?$')
         self.assertIn(f'v{APP_VERSION}',BUILD_LABEL)
 
     def test_audience_list_is_normalized_without_fabricating_content(self):

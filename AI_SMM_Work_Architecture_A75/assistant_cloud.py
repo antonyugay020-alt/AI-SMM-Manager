@@ -19,8 +19,14 @@ REVIEWER_MODEL = 'anthropic/claude-haiku-5-5'
 # different model family. Opus stays the second reviewer on the direct route.
 SECOND_REVIEWER_MODEL = 'anthropic/claude-opus-5-5'
 KIE_SECOND_REVIEWER_MODEL = 'kie/gpt-6-2-sol'
+# 1.1 (owner decision 25.12.2026): with a DeepInfra key the second reviewer
+# and short chores use DeepSeek V4.1 Flash, another developer's model family.
+# It passed the reviewer controls and a planted-violation test on real copy
+# faster and cheaper than GPT 6.2 Sol, which stays its fallback through Kie.
+DEEPINFRA_MODEL = 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash'
 REVIEW_POOL = (REVIEWER_MODEL, SECOND_REVIEWER_MODEL)
 KIE_REVIEW_POOL = (REVIEWER_MODEL, KIE_SECOND_REVIEWER_MODEL)
+DEEPINFRA_REVIEW_POOL = (REVIEWER_MODEL, DEEPINFRA_MODEL)
 LOCAL_MODEL = 'qwen3:8b'
 
 
@@ -51,9 +57,24 @@ def anthropic_key_present(environ=None) -> bool:
     return claude_available(environ)
 
 
+def deepinfra_available(environ=None) -> bool:
+    from cloud_credentials import get_api_key
+    return bool(get_api_key('deepinfra', environ=environ))
+
+
 def review_pool(environ=None):
     from claude_route import claude_route
+    if deepinfra_available(environ):
+        return DEEPINFRA_REVIEW_POOL
     return KIE_REVIEW_POOL if claude_route(environ) == 'kie' else REVIEW_POOL
+
+
+def light_model(route, environ=None):
+    """Model for short chores such as hashtags."""
+    if deepinfra_available(environ):
+        return DEEPINFRA_MODEL
+    from claude_route import KIE_LIGHT_MODEL
+    return KIE_LIGHT_MODEL if route == 'kie' else AUTHOR_MODEL
 
 
 def consent_needed(db, project_id, environ=None) -> bool:
@@ -66,13 +87,13 @@ def assistant_models(db, project_id, environ=None) -> dict:
     from central_dialogue_transport import default_central_model
     cloud = anthropic_key_present(environ) and cloud_consent(db, project_id) == 'granted'
     if cloud:
-        from claude_route import KIE_LIGHT_MODEL, claude_route
+        from claude_route import claude_route
         route = claude_route(environ)
         return {'cloud': True, 'central': AUTHOR_MODEL, 'author': AUTHOR_MODEL,
                 'reviewer': REVIEWER_MODEL, 'review_pool': review_pool(environ), 'extractor': REVIEWER_MODEL,
                 'research': AUTHOR_MODEL.split('/', 1)[1], 'route': route,
-                # Short chores (hashtags) go to the cheap model when Kie is the route.
-                'light': KIE_LIGHT_MODEL if route == 'kie' else AUTHOR_MODEL,
+                # Short chores (hashtags) go to the cheapest available model.
+                'light': light_model(route, environ),
                 'reason': 'claude_consented'}
     reason = 'no_anthropic_key' if not anthropic_key_present(environ) else (
         'cloud_denied' if cloud_consent(db, project_id) == 'denied' else 'consent_pending')

@@ -148,7 +148,7 @@ class Stage70Recovery(unittest.TestCase):
         source=Path(__file__).parent
         if not (source/'app.py').is_file():source=source.parent
         ui=(source/'app.py').read_text(encoding='utf-8')
-        self.assertRegex(APP_VERSION, r'^1\.0(-(rc|preview-)\d+)?$')     # decision Q13
+        self.assertRegex(APP_VERSION, r'^1\.\d+(-(rc|preview-)\d+)?$')     # decision Q13
         self.assertIn(f'v{APP_VERSION}', BUILD_LABEL)
         self.assertIn('self.setWindowTitle(f\'AI SMM Manager — {BUILD_LABEL}\')',ui)
         self.assertIn('sl.addWidget(QLabel(f\'Версия {APP_VERSION}\'))',ui)

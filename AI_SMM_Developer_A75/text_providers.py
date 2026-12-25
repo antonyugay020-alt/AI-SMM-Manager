@@ -401,8 +401,36 @@ def _retry_after_outage(provider, model_id, messages, timeout, api_key, temperat
             exc = again
 
 
+DEEPINFRA_FALLBACK_MODEL = 'kie/gpt-6-2-sol'
+
+
 def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
               environ=None, outage_pauses=None):
+    parsed = parse_cloud_model(model)
+    if parsed is not None and parsed[0] == 'deepinfra':
+        try:
+            return _call_text(model, messages, timeout=timeout, temperature=temperature,
+                              response_format=response_format, environ=environ,
+                              outage_pauses=outage_pauses)
+        except (ProviderHTTPError, OSError) as exc:
+            # DeepInfra outage, rate limit or empty balance: the same request
+            # goes to GPT on Kie, which is also another family than Claude.
+            from cloud_credentials import get_api_key
+            if not get_api_key('kie', environ=environ):
+                raise
+            from diagnostic_report import record_model_event
+            record_model_event('cloud_backup_model', provider='deepinfra', model=model,
+                               backup=DEEPINFRA_FALLBACK_MODEL, error_type=type(exc).__name__)
+            return _call_text(DEEPINFRA_FALLBACK_MODEL, messages, timeout=timeout,
+                              temperature=temperature, response_format=response_format,
+                              environ=environ, outage_pauses=outage_pauses)
+    return _call_text(model, messages, timeout=timeout, temperature=temperature,
+                      response_format=response_format, environ=environ,
+                      outage_pauses=outage_pauses)
+
+
+def _call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
+               environ=None, outage_pauses=None):
     parsed = parse_cloud_model(model)
     if parsed is None:
         raise ValueError('Неизвестный формат облачной модели')

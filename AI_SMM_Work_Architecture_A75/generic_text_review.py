@@ -753,37 +753,19 @@ def review_text(request, draft, context, *, model='qwen3:8b', reviewer_models=No
     grounding_audit = None
     substance_proof = None
     timed_out_families=set()
-    for check in CHECKS:
+
+    def run_check(check):
+        """One criterion; returns its outcome without touching shared state."""
         family=_model_family(assignments[check])
         if (is_first_pass_acceptance(context) and context.get('acceptance_profile')=='fast'
                 and family in timed_out_families):
-            checks[check]=False
-            errors[check]='NOT_RUN: это семейство модели уже дало транспортный таймаут в текущей проверке'
             if report:
                 report('text_review_dimension_skipped_after_timeout',dimension=check,
                        model=assignments[check],reason='same_review_family_timed_out')
-            continue
+            return {'passed':False,'error':'NOT_RUN: это семейство модели уже дало транспортный таймаут в текущей проверке'}
         try:
             with model_call_role('reviewer'):
                 result = review_dimension(request, draft, review_context, check, assignments[check], report=report)
-            if (check=='requirements' and result.get('pass') and result.get('creative_permission_authorized')):
-                review_context['authorized_creative_permission']={
-                    **review_context['proposed_content_contract'],
-                    'draft_sha256':hashlib.sha256(str(draft).encode()).hexdigest()}
-            checks[check] = bool(result['pass'])
-            if check=='completeness':substance_proof=result.get('substance_review')
-            issues.extend(result['issues'])
-            dismissed.extend(result.get('dismissed_issues', []))
-            if result.get('review_error'):
-                checks[check] = False
-                errors[check] = result['review_error']
-            if 'grounding_audit' in result:
-                grounding_audit = result['grounding_audit']
-            if report:
-                extra = ({'grounding_coverage': grounding_audit['coverage']}
-                         if check == 'factual_grounding' and grounding_audit else {})
-                report('text_review_dimension_completed', dimension=check,
-                       model=assignments[check], passed=result['pass'], issue_count=len(result['issues']), **extra)
         except Exception as exc:
             # A bounded synthetic check must not repeatedly wait on the same
             # transport outage. Other reviewer families still run; skipped
@@ -794,11 +776,57 @@ def review_text(request, draft, context, *, model='qwen3:8b', reviewer_models=No
                 if isinstance(cause,TimeoutError):
                     timed_out_families.add(family);break
                 cause=cause.__cause__ or cause.__context__ or getattr(cause,'reason',None)
-            checks[check] = False
-            errors[check] = f'{type(exc).__name__}: {str(exc)[:300]}'
             if report:
                 report('text_review_dimension_unavailable', dimension=check,
                        model=assignments[check], error_type=type(exc).__name__)
+            return {'passed':False,'error':f'{type(exc).__name__}: {str(exc)[:300]}'}
+        return {'result':result}
+
+    def apply_check(check,outcome):
+        nonlocal grounding_audit,substance_proof
+        if 'result' not in outcome:
+            checks[check]=outcome['passed'];errors[check]=outcome['error']
+            return
+        result=outcome['result']
+        if (check=='requirements' and result.get('pass') and result.get('creative_permission_authorized')):
+            review_context['authorized_creative_permission']={
+                **review_context['proposed_content_contract'],
+                'draft_sha256':hashlib.sha256(str(draft).encode()).hexdigest()}
+        checks[check] = bool(result['pass'])
+        if check=='completeness':substance_proof=result.get('substance_review')
+        issues.extend(result['issues'])
+        dismissed.extend(result.get('dismissed_issues', []))
+        if result.get('review_error'):
+            checks[check] = False
+            errors[check] = result['review_error']
+        if 'grounding_audit' in result:
+            grounding_audit = result['grounding_audit']
+        if report:
+            extra = ({'grounding_coverage': grounding_audit['coverage']}
+                     if check == 'factual_grounding' and grounding_audit else {})
+            report('text_review_dimension_completed', dimension=check,
+                   model=assignments[check], passed=result['pass'], issue_count=len(result['issues']), **extra)
+
+    # The requirements check may authorize creative copy for the source check,
+    # so it runs first. 1.1 (owner decision 25.12.2026): when every remaining
+    # reviewer is a cloud model, the other criteria run at the same time and
+    # are applied in the usual order; local reviewers stay one at a time.
+    first,rest=CHECKS[0],CHECKS[1:]
+    apply_check(first,run_check(first))
+    from claim_support import review_parallelism
+    parallel=all(review_parallelism(assignments[c],2)>1 for c in rest)
+    if parallel and not (is_first_pass_acceptance(context) and context.get('acceptance_profile')=='fast'):
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(rest)) as pool:
+            futures=[pool.submit(contextvars.copy_context().run,run_check,check) for check in rest]
+            outcomes=[future.result() for future in futures]
+    else:
+        outcomes=[]
+        for check in rest:
+            outcomes.append(run_check(check))
+    for check,outcome in zip(rest,outcomes):
+        apply_check(check,outcome)
     final = validate_verdict({'pass': all(checks.values()), 'checks': checks,
         'issues': issues, 'reviewer_models': assignments, 'review_errors': errors}, str(draft))
     final['independent_model'] = True
