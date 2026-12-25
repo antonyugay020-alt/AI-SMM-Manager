@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import media_commands as mc
+import video_ai as va
 import video_extras as vx
 
 VIDEO_EXTENSIONS = ('.mp4', '.mov', '.mkv', '.avi', '.webm')
@@ -44,11 +45,15 @@ class VideoContext:
     reference: str | None = None     # reference photo (or video) for colour matching
     clips: tuple = ()                # clips to join, in order
     transcriber: object = None       # voice_engine.Transcriber, None without faster-whisper
+    kie: object = None               # kie_client.KieClient, None without a Kie key (version 1.1)
+    quotes: tuple = ()               # video_ai.CloudQuote of each cloud step the owner confirmed
 
 
 def blocker(step, ctx=None) -> str | None:
     """Why ``step`` cannot run with ``ctx``, or None when it can (at least in part)."""
     ctx = ctx or VideoContext()
+    if step.tool in mc.CLOUD_VIDEO_TOOLS and ctx.kie is None:
+        return 'нужен ключ Kie.ai: «Ключи API и расходы» → Kie.ai'
     if step.tool == 'video_subtitles' and ctx.transcriber is None:
         return 'нужен пакет faster-whisper для распознавания речи'
     if step.tool == 'video_join' and len(ctx.clips) < 2:
@@ -102,7 +107,7 @@ def atempo_chain(speed: float) -> list:
 def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
               lut=None, subtitles=None) -> VideoJob:
     """``lut`` and ``subtitles`` are bare file names in the folder FFmpeg runs in."""
-    steps = list(steps)
+    steps = [s for s in steps if s.tool not in mc.CLOUD_VIDEO_TOOLS]
     if not steps:
         raise VideoToolError('В плане нет шагов обработки видео')
     wrong = [s.tool for s in steps if s.tool not in mc.VIDEO_TOOLS]
@@ -265,6 +270,23 @@ def _make_subtitles(base, work, srt_copy, steps, ctx, notes, run):
     return 'subs.srt'
 
 
+def _quote_for(step, ctx):
+    return next((q for q in ctx.quotes if q.step is step), None)
+
+
+def _upscale(source, step, quote, output, ctx, run, notify, notes, done, skipped):
+    """Raise the resolution; on failure the owner still gets the video as it is."""
+    try:
+        va.upscale(source, step, output, approved_usd=quote.usd, client=ctx.kie, run=run, notify=notify)
+        done.append(step)
+    except (va.VideoAIError, OSError) as exc:
+        notes.append('Разрешение не повышено: ' + str(exc) + '. Сохранено видео в исходном разрешении.')
+        skipped.append(step)
+        if Path(output).exists():
+            Path(output).unlink()
+        va.copy_result(source, output)
+
+
 def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shutil.which,
              notify=None):
     """Execute the plan into ``output``. Returns (path, done, skipped, notes).
@@ -302,6 +324,36 @@ def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shuti
                     base = vx.join_clips(ctx.clips, work / 'joined.mp4', nvenc=nvenc, run=run, which=which)
                 except vx.VideoExtraError as exc:
                     raise VideoToolError(str(exc)) from exc
+            cloud_done, cloud_skipped = [], []
+            for index, step in enumerate(s for s in steps if s.tool == 'video_generative'):
+                quote = _quote_for(step, ctx)
+                if quote is None or not executable(step, ctx):
+                    cloud_skipped.append(step)
+                    continue
+                folder = work / f'ai{index}'
+                folder.mkdir()
+                try:
+                    base = va.generative_edit(base, step, folder, approved_usd=quote.usd, client=ctx.kie,
+                                              run=run, notify=notify, nvenc=nvenc)
+                    cloud_done.append(step)
+                except (va.VideoAIError, OSError) as exc:
+                    notes.append('ИИ-правка видео не выполнена: ' + str(exc))
+                    cloud_skipped.append(step)
+            local = [s for s in steps if s.tool not in mc.CLOUD_VIDEO_TOOLS]
+            lift = next((s for s in steps if s.tool == 'video_upscale'), None)
+            lift_quote = _quote_for(lift, ctx) if lift is not None and executable(lift, ctx) else None
+            if lift is not None and lift_quote is None:
+                cloud_skipped.append(lift)
+            target = work / 'local.mp4' if lift_quote is not None else output
+            if not any(executable(s, ctx) for s in local):
+                if base == source and lift_quote is None:
+                    raise VideoToolError('Ни один шаг обработки не выполнен')
+                if lift_quote is None:
+                    va.copy_result(base, output)
+                    return output, cloud_done, cloud_skipped + local, notes
+                _upscale(base, lift, lift_quote, output, ctx, run, notify, notes, cloud_done, cloud_skipped)
+                return output, cloud_done, cloud_skipped + local, notes
+            steps, final_output, output = local, output, target
             start, end = _trim(steps)
             audio = has_audio_stream(base, run, which)
             lut = subtitles = None
@@ -331,7 +383,13 @@ def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shuti
                            creationflags=_flags(), cwd=str(work))
             if proc.returncode or not output.is_file() or output.stat().st_size == 0:
                 raise VideoToolError('FFmpeg не смог обработать видео: ' + (proc.stderr or '')[-1500:])
+            if output != final_output:
+                output = final_output
+                _upscale(target, lift, lift_quote, output, ctx, run, notify, notes, cloud_done, cloud_skipped)
+            job.done[:0] = cloud_done
+            job.skipped[:0] = cloud_skipped
     except BaseException:
+        output = locals().get('final_output', output)
         for path in (output, srt_copy):
             try:
                 path.unlink()

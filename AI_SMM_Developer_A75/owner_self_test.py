@@ -56,6 +56,9 @@ LOCAL_REQUEST = 'Сделай короткую стратегию продвиж
 
 LAUNCH_TIMEOUT = 50 * 60
 TURN_TIMEOUT = 15 * 60
+VIDEO_KIE_REQUEST = 'Сделай первые 3 секунды этого видео в стиле акварельного рисунка'
+VIDEO_KIE_TIMEOUT = 30 * 60  # Kling P90 is about 10 minutes; with the Wan fallback up to 25
+VIDEO_KIE_MIN_CREDITS = 80   # 3 s at 720p is 68 credits
 VIDEO_TIMEOUT = 12 * 60  # subtitles stop after 10 min, then one FFmpeg pass
 IDLE_FAIL_SECONDS = 20
 MODAL_GUARD_MS = 3000
@@ -77,6 +80,7 @@ STEPS = (
     ('photo_remove', '5', 'Фото: удаление объекта (LaMa)'),
     ('photo_kie', '5', 'Фото: ИИ-правка через Kie'),
     ('video', '5', 'Видео из чата: 9:16, обрезка, субтитры'),
+    ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('voice', '9', 'Голос: озвучка → распознавание → задание из речи'),
     ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
@@ -170,6 +174,9 @@ def _importable(name):
         return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError):
         return False
+
+
+MIN_WEEK_POSTS = 3
 
 
 def preflight(home: Path) -> dict:
@@ -294,11 +301,11 @@ def make_media(folder: Path) -> dict:
     return {'photo': photo, 'reference': reference, 'wire_box': (60, 500, 900, 710)}
 
 
-def make_video(folder: Path, speech_wav: Path | None) -> Path | None:
+def make_video(folder: Path, speech_wav: Path | None, name: str = 'ролик.mp4') -> Path | None:
     ffmpeg = shutil.which('ffmpeg')
     if not ffmpeg:
         return None
-    clip = folder / 'ролик.mp4'
+    clip = folder / name
     cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
            'testsrc2=size=1280x720:rate=25:duration=7']
     if speech_wav and speech_wav.exists():
@@ -660,6 +667,7 @@ class Session:
         s.step('photo_kie', s.photo_kie, needs=('project',))
         s.step('voice', s.voice, needs=('project',))
         s.step('video', s.video, needs=('project',))
+        s.step('video_kie', s.video_kie, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('intake', self.intake)
         s.step('advice', self.advice, needs=('project',))
@@ -790,7 +798,10 @@ class Session:
         details = {'постов': len(posts), 'с подписью': with_caption, 'с хэштегами': with_tags,
                    'с фирменными хэштегами': brand, 'форматы': sorted({p.format for p in posts}), 'виды': views,
                    'пример': (posts[0].topic, posts[0].caption[:300], posts[0].hashtags) if posts else None}
-        require(len(posts) >= 5, f'в контент-плане {len(posts)} постов, ожидалось не меньше 5')
+        # The week's plan follows the cadence of the launch plan: 3 posts a week
+        # is a valid plan (owner run 1.1-rc4), so three posts are the minimum.
+        require(len(posts) >= MIN_WEEK_POSTS,
+                f'в контент-плане {len(posts)} постов, ожидалось не меньше {MIN_WEEK_POSTS}')
         require(with_caption == len(posts), 'не у всех постов есть подпись')
         require(any(views.values()), 'все виды документа пустые')
         if with_tags < len(posts) or brand < len(posts):
@@ -955,6 +966,50 @@ class Session:
             details['_status'] = 'warn'
             details['_note'] = 'файл субтитров .srt не найден рядом с видео'
         s.state['video'] = str(out)
+        return details
+
+    def video_kie(self, shots):
+        """Version 1.1: a 3-second AI edit of a fragment in the chat (about $0.34 on Kie)."""
+        s = self
+        pid = s.state['pid']
+        from cloud_credentials import get_api_key
+        if not get_api_key('kie'):
+            return {'_status': 'skip', '_note': 'ключ Kie не сохранён'}
+        try:
+            from kie_client import KieClient
+            balance = KieClient().credits()
+        except Exception as exc:  # the step reports it instead of failing the run
+            return {'_status': 'skip', '_note': 'баланс Kie не прочитан: ' + str(exc)[:200]}
+        if isinstance(balance, (int, float)) and balance < VIDEO_KIE_MIN_CREDITS:
+            return {'_status': 'skip', '_note': f'на счёте Kie {balance:g} кредитов, нужно не меньше '
+                                                f'{VIDEO_KIE_MIN_CREDITS} (≈ $0,40). Пополните баланс Kie'}
+        clip = make_video(s.run_dir / 'media', None, 'ролик_для_ИИ.mp4')
+        if clip is None:
+            return {'_status': 'skip', '_note': 'FFmpeg не найден'}
+        before = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                              (pid,)).fetchone()[0]
+        s.studio.show_section('content')
+        s.studio.source.show_file(str(clip))
+        s.pump()
+        s.card_choice = 'run'
+        started = time.time()
+        turn = s.send(VIDEO_KIE_REQUEST)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, VIDEO_KIE_TIMEOUT)
+        shots.append(s.shot('video_kie'))
+        rows = [r[0] for r in s.db.execute(
+            "SELECT path FROM project_files WHERE project_id=? AND kind='video' ORDER BY rowid", (pid,))]
+        new = rows[before:]
+        details = {'секунд': round(time.time() - started, 1), 'состояние хода': state,
+                   'баланс Kie до, кредитов': balance, 'новые файлы': [Path(p).name for p in new],
+                   'чат': s.chat[-10:]}
+        require(new, 'видео с ИИ-правкой не появилось')
+        import video_ai as va
+        info = va.probe(new[-1])
+        details.update({'размер': f'{info.width}x{info.height}', 'длительность': round(info.duration, 1),
+                        'звук': info.audio})
+        require(abs(info.duration - 7) < 0.6, f'длительность изменилась: {info.duration:.1f} с из 7')
+        s.state['video_kie'] = str(new[-1])
         return details
 
     def publications(self, shots):

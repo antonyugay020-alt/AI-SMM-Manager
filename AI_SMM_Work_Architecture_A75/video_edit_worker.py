@@ -89,6 +89,15 @@ def speech_transcriber(studio):
     return ve.Transcriber(_hardware_profile)
 
 
+def kie_client():
+    """The Kie client when a key is saved, else None (cloud steps are then explained, not run)."""
+    try:
+        from kie_client import KieClient, KieError
+        return KieClient()
+    except (ImportError, KieError):
+        return None
+
+
 def video_context(studio, source, steps) -> vt.VideoContext:
     tools = {s.tool for s in steps}
     reference = getattr(getattr(studio, 'reference', None), 'path', None)
@@ -97,7 +106,33 @@ def video_context(studio, source, steps) -> vt.VideoContext:
     return vt.VideoContext(
         reference=str(reference) if reference else None,
         clips=clips_for_join(studio, source) if 'video_join' in tools else (),
-        transcriber=speech_transcriber(studio) if 'video_subtitles' in tools else None)
+        transcriber=speech_transcriber(studio) if 'video_subtitles' in tools else None,
+        kie=kie_client() if tools & set(mc.CLOUD_VIDEO_TOOLS) else None)
+
+
+def confirm_cloud(studio, source, steps, ctx):
+    """Price every paid Kie step and ask the owner once (version 1.1, decision Q32).
+
+    Returns the confirmed quotes, () when the owner declined, or None when the
+    plan cannot run (the reason is already in the chat)."""
+    import video_ai as va
+    cloud = [s for s in steps if s.tool in mc.CLOUD_VIDEO_TOOLS and vt.executable(s, ctx)]
+    if not cloud:
+        return ()
+    if not shutil.which('ffprobe'):
+        studio.append_chat('AI-менеджер', 'Для ИИ-правки видео нужен ffprobe из комплекта FFmpeg. ' + FFMPEG_MISSING)
+        return None
+    try:
+        quotes = va.quote(cloud, va.probe(source))
+    except (va.VideoAIError, OSError, ValueError) as exc:
+        studio.append_chat('AI-менеджер', str(exc))
+        return None
+    from PySide6.QtWidgets import QMessageBox
+    answer = QMessageBox.question(studio, 'Платная обработка видео в Kie.ai', va.confirmation_text(quotes))
+    if answer != QMessageBox.StandardButton.Yes:
+        studio.append_chat('AI-менеджер', 'Облачная обработка видео отменена, деньги не списаны.')
+        return ()
+    return tuple(quotes)
 
 
 def plan_message(plan, ctx=None) -> str:
@@ -139,11 +174,18 @@ def start_video_edit(studio, steps, instruction=''):
         return None
     if not plan.steps:
         studio.append_chat('AI-менеджер', 'Не понял, что сделать с видео. Опишите обрезку, склейку, '
-                           'формат кадра, цвет, скорость или субтитры.')
+                           'формат кадра, цвет, скорость, субтитры, ИИ-правку отрезка или повышение разрешения.')
         return None
     ctx = video_context(studio, source, plan.steps)
     studio.append_chat('AI-менеджер', plan_message(plan, ctx))
     if not any(vt.executable(s, ctx) for s in plan.steps):
+        return None
+    quotes = confirm_cloud(studio, source, plan.steps, ctx)
+    if quotes is None:
+        return None
+    ctx.quotes = quotes
+    local = [s for s in plan.steps if s.tool not in mc.CLOUD_VIDEO_TOOLS and vt.executable(s, ctx)]
+    if not quotes and not local:
         return None
     output = studio.core.workspace(project_id) / 'processed' / (uuid4().hex + '.mp4')
     worker = VideoEditWorker(source, output, plan.steps, ctx)
@@ -158,5 +200,6 @@ def start_video_edit(studio, steps, instruction=''):
                             and studio.append_chat('Система', 'Видео: ' + text))
     worker.finished.connect(studio.video_finished)
     worker.start()
-    studio.append_chat('AI-менеджер', 'Обрабатываю видео локально. Исходник не изменяется.')
+    studio.append_chat('AI-менеджер', ('Обрабатываю видео: платные шаги в Kie.ai, остальное локально. '
+                                       if quotes else 'Обрабатываю видео локально. ') + 'Исходник не изменяется.')
     return worker
