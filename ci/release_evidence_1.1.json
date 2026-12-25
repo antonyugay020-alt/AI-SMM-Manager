@@ -1,0 +1,70 @@
+{
+  "source_fingerprint": "f2cc8733a289d766a690c50b2b363e00a2f4b56233513e4378c4b7f85399883d",
+  "tested_at": "2026-12-25T13:23:54+00:00",
+  "version": "1.1",
+  "tested_candidate": "1.1-rc6",
+  "tested_commit": "2924948a59fe26c1fabdee0a336eaf9df1281a1e",
+  "note": "Исходники 1.1 = 1.1-rc6 + номер версии, описание выпуска и QA_EVIDENCE. Автотест владельца 25.12.2026 на RTX 2080: 19/19 PASS; решение владельца выпускать 1.1.",
+  "checks": {
+    "regression_linux_windows": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/regression_linux_windows.md",
+      "note": "CI 4+4 шарда и gate зелёные на 1.1-rc6 (сборка #29); release.yml повторяет регрессию на коммите выпуска"
+    },
+    "graph_links": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/graph_links.md",
+      "note": "graphify cycles: циклов нет; вызывающие изменённых символов 1.1-rc1…rc6 проверены"
+    },
+    "owner_project_brief": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.1 PASS; автотест launch PASS"
+    },
+    "owner_strategy": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.2 PASS; автотест strategy PASS"
+    },
+    "owner_plan_diagram": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.3 PASS; автотест plan PASS"
+    },
+    "owner_content_plan": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.4 PASS; автотест content_plan PASS"
+    },
+    "owner_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.5 PASS; автотест photo_color, photo_remove, photo_kie, video, video_kie PASS"
+    },
+    "owner_post_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.6 PASS; автотест publications PASS"
+    },
+    "owner_package": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.7 PASS; автотест publications (index.html) PASS"
+    },
+    "owner_restart": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.8 PASS; автотест restart PASS"
+    },
+    "owner_voice_and_text": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.9 PASS; автотест voice PASS"
+    },
+    "owner_project_intake": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.10 PASS; автотест intake PASS"
+    }
+  }
+}
