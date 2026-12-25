@@ -150,8 +150,9 @@ def _decode_response_contract(result, payload, stage, *, wrapped_result=False, r
         # strings and re-encode, so the values stay exactly as the model wrote them.
         try:
             value=json.loads(text, strict=False)
-        except ValueError:
-            raise StructuredResponseError(stage, str(exc), raw) from exc
+        except ValueError as lenient:
+            # Keep the real cause: the strict error alone hid it in rc3.
+            raise StructuredResponseError(stage, f'{exc}; без строгого разбора: {lenient}', raw) from exc
         text=json.dumps(value, ensure_ascii=False)
     _validate_response_root(value,contract,stage,raw)
     return {**result, 'message': {**message, 'content': text}}, False

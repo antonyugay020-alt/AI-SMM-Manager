@@ -55,6 +55,20 @@ def is_service_outage(error) -> bool:
     return bool(re.search(r'HTTP (429|5\d\d)\b', text)) or 'timed out' in text or 'таймаут' in text.casefold()
 
 
+_MALFORMED_ANSWER = re.compile(
+    r'Invalid control character|Expecting (?:value|property name|\',\' delimiter|\':\' delimiter)|'
+    r'Unterminated string|Extra data|ответ без текста|Нет объекта|не соответствуют полям контракта', re.I)
+
+
+def is_malformed_answer(error) -> bool:
+    """The model answered, but the answer could not be read (broken JSON, empty text).
+
+    1.1-rc4 (owner run 25.12.2026): one such answer stopped the whole launch.
+    A new request usually comes back intact, so the step is retried once.
+    """
+    return bool(_MALFORMED_ANSWER.search(str(error or '')))
+
+
 def _normal(text):
     raw = unicodedata.normalize('NFKC', str(text or '')).replace('ё', 'е').replace('Ё', 'Е')
     return ' '.join(raw.casefold().split())
@@ -230,6 +244,7 @@ class ProjectLauncher:
     IDLE_POLLS = 4  # шаг «в работе», но в окне ничего не выполняется ≈ 6 с: исполнение оборвалось
     OUTAGE_RETRY_S = 180  # сбой облачного сервиса: шаг повторяется один раз через 3 минуты
     OUTAGE_RETRIES = 1
+    MALFORMED_RETRY_S = 10  # испорченный ответ модели: шаг повторяется один раз почти сразу
 
     def __init__(self, studio):
         self.studio = studio
@@ -398,10 +413,18 @@ class ProjectLauncher:
             state = 'failed'
         self.idle = 0
         if state == 'failed':
-            if (is_service_outage(getattr(studio, 'last_task_error', ''))
+            error = getattr(studio, 'last_task_error', '')
+            malformed = is_malformed_answer(error)
+            if ((is_service_outage(error) or malformed)
                     and self.retries.get(self.index, 0) < self.OUTAGE_RETRIES):
                 self.retries[self.index] = self.retries.get(self.index, 0) + 1
                 self.turn_id = None
+                if malformed:
+                    self.retry_at = time.monotonic() + self.MALFORMED_RETRY_S
+                    studio.append_chat('Система', f'Модель вернула ответ, который не удалось прочитать. '
+                                       f'Шаг «{step.title}» будет повторён через {self.MALFORMED_RETRY_S} с. '
+                                       'Остановить: «останови запуск».')
+                    return
                 self.retry_at = time.monotonic() + self.OUTAGE_RETRY_S
                 studio.append_chat('Система', f'Облачный сервис временно недоступен. Шаг «{step.title}» '
                                    f'будет повторён через {self.OUTAGE_RETRY_S // 60} мин. '
