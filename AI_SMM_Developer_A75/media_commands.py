@@ -20,14 +20,18 @@ import re
 from dataclasses import asdict, dataclass, field
 
 PHOTO_TOOLS = ('photo_color', 'photo_remove', 'photo_generative')
-VIDEO_TOOLS = ('video_trim', 'video_crop', 'video_color', 'video_speed', 'video_subtitles', 'video_join')
+VIDEO_TOOLS = ('video_trim', 'video_crop', 'video_color', 'video_speed', 'video_subtitles', 'video_join',
+               'video_generative', 'video_upscale')
+# Version 1.1 (decision Q32): paid steps on Kie.ai; the owner confirms the price first.
+CLOUD_VIDEO_TOOLS = ('video_generative', 'video_upscale')
 TOOLS = PHOTO_TOOLS + VIDEO_TOOLS
 ASPECTS = ('9:16', '1:1', '4:5', '16:9')
 ADJUSTMENTS = ('brightness', 'contrast', 'saturation', 'warmth')
+RESOLUTIONS = ('1080p', '2k', '4k')
 MAX_STEPS = 8
 
 STEP_FIELDS = ('tool', 'target', 'prompt', 'brightness', 'contrast', 'saturation', 'warmth',
-               'use_reference', 'start', 'end', 'aspect', 'speed')
+               'use_reference', 'start', 'end', 'aspect', 'speed', 'resolution')
 
 
 @dataclass
@@ -44,6 +48,7 @@ class MediaStep:
     end: float | None = None
     aspect: str = ''
     speed: float | None = None
+    resolution: str = ''
 
     @property
     def kind(self) -> str:
@@ -74,12 +79,15 @@ def step_schema() -> dict:
     return {'type': 'object', 'additionalProperties': False, 'required': ['tool'], 'properties': {
         'tool': {'type': 'string', 'enum': list(TOOLS)},
         'target': {'type': 'string', 'description': 'photo_remove: что убрать; video_join: что склеить.'},
-        'prompt': {'type': 'string', 'description': 'photo_generative: описание правки для генеративной модели.'},
+        'prompt': {'type': 'string', 'description': 'photo_generative и video_generative: описание правки для '
+                   'генеративной модели (что убрать, добавить или какой стиль), без времени.'},
         'brightness': adj, 'contrast': adj, 'saturation': adj, 'warmth': adj,
         'use_reference': {'type': 'boolean', 'description': 'Подогнать цвет под выбранный эталон.'},
         'start': {'type': ['number', 'null'], 'minimum': 0}, 'end': {'type': ['number', 'null'], 'minimum': 0},
         'aspect': {'type': 'string', 'enum': [''] + list(ASPECTS)},
-        'speed': {'type': ['number', 'null'], 'minimum': 0.25, 'maximum': 4}}}
+        'speed': {'type': ['number', 'null'], 'minimum': 0.25, 'maximum': 4},
+        'resolution': {'type': 'string', 'enum': [''] + list(RESOLUTIONS),
+                       'description': 'video_upscale: итоговое разрешение, обычно 1080p.'}}}
 
 
 def steps_schema() -> dict:
@@ -91,8 +99,11 @@ def steps_schema() -> dict:
 
 PROMPT_RULE = ('Для image_edit и video_edit заполни media_steps: каждая часть просьбы — отдельный шаг в порядке '
                'выполнения (например, «убери провод и сделай потеплее» — photo_remove с target «провод» и '
-               'photo_color с warmth≈20). Не своди смешанную просьбу к одному инструменту. Для остальных '
-               'действий media_steps — пустой список.')
+               'photo_color с warmth≈20). Не своди смешанную просьбу к одному инструменту. Убрать или добавить '
+               'предмет в видео, сменить стиль видео — video_generative (prompt — что сделать; start и end — '
+               'только явно названный отрезок, например «с 5-й по 12-ю секунду»; это не обрезка video_trim). '
+               'Повысить разрешение или качество видео — video_upscale (resolution 1080p, 2k или 4k). '
+               'Для остальных действий media_steps — пустой список.')
 
 
 # ----------------------------------------------------------- validation
@@ -112,7 +123,7 @@ def validate_step(raw) -> MediaStep:
     if extra:
         raise ValueError('Лишние поля в шаге обработки: ' + ', '.join(sorted(extra)))
     step = MediaStep(tool=raw['tool'])
-    for name in ('target', 'prompt', 'aspect'):
+    for name in ('target', 'prompt', 'aspect', 'resolution'):
         if name in raw:
             if not isinstance(raw[name], str):
                 raise ValueError('Поле ' + name + ' должно быть текстом')
@@ -134,6 +145,9 @@ def validate_step(raw) -> MediaStep:
         if not 0.25 <= speed <= 4:
             raise ValueError('Скорость видео должна быть от 0.25 до 4')
         step.speed = speed
+    step.resolution = step.resolution.casefold()
+    if step.resolution and step.resolution not in RESOLUTIONS:
+        raise ValueError('Неизвестное разрешение видео: ' + step.resolution)
     if step.aspect and step.aspect not in ASPECTS:
         raise ValueError('Неизвестный формат кадра: ' + step.aspect)
     tool = step.tool
@@ -144,6 +158,13 @@ def validate_step(raw) -> MediaStep:
         raise ValueError('Не указано, что убрать с фото')
     if tool == 'photo_generative' and not step.prompt:
         raise ValueError('Нет описания генеративной правки')
+    if tool == 'video_generative':
+        if not step.prompt:
+            raise ValueError('Нет описания ИИ-правки видео')
+        if step.start is not None and step.end is not None and step.start >= step.end:
+            raise ValueError('Начало отрезка для ИИ-правки должно быть раньше конца')
+    if tool == 'video_upscale' and not step.resolution:
+        step.resolution = '1080p'
     if tool == 'video_trim':
         if step.start is None and step.end is None:
             raise ValueError('Для обрезки видео не указано время')
@@ -171,7 +192,7 @@ def validate_steps(raw, kind) -> list:
     wrong = [s.tool for s in steps if s.tool not in allowed]
     if wrong:
         raise ValueError('Шаги не подходят к выбранному файлу: ' + ', '.join(wrong))
-    for single in ('video_trim', 'video_crop', 'video_speed'):
+    for single in ('video_trim', 'video_crop', 'video_speed', 'video_upscale'):
         if [s.tool for s in steps].count(single) > 1:
             raise ValueError('Шаг ' + single + ' указан дважды')
     return steps
@@ -220,6 +241,14 @@ def describe_step(step: MediaStep) -> str:
         return 'Субтитры'
     if tool == 'video_join':
         return 'Склеить: ' + step.target
+    if tool == 'video_generative':
+        where = ''
+        if step.start is not None or step.end is not None:
+            where = (' (отрезок ' + (_seconds(step.start) if step.start is not None else 'с начала') + ' — '
+                     + (_seconds(step.end) if step.end is not None else 'до конца') + ')')
+        return 'ИИ-правка видео (Kie): ' + step.prompt + where
+    if tool == 'video_upscale':
+        return 'Повысить разрешение до ' + (step.resolution or '1080p').upper().replace('P', 'p') + ' (Kie)'
     return tool
 
 
@@ -231,7 +260,7 @@ def describe_plan(steps) -> str:
 
 _CLAUSE = re.compile(r'\s*(?:[,;.]|\bа также\b|\bа ещё\b|\bпотом\b|\bзатем\b|\bи\s+(?=(?:сделай|сделать|убери|убрать|'
                      r'удали|удалить|сотри|добавь|добавить|замени|поменяй|обрежь|обрезать|кадрируй|ускорь|замедли|'
-                     r'наложи|добавь|склей|соедини|подгони|поставь)))\s*', re.I)
+                     r'наложи|добавь|склей|соедини|подгони|поставь|повысь|улучши)))\s*', re.I)
 COLOR_WORDS = re.compile(r'цвет|тон(?!н)|оттен|гамм|эталон|образц|lut|лут|тепл|тёпл|холодн|ярче|светлее|темнее|'
                          r'контраст|насыщ|приглуш|сочн|баланс белого|цветокор|грейд|как на (?:фото|референс)', re.I)
 REMOVE_WORDS = re.compile(r'(?<!\w)(?:убери|убрать|удали|удалить|сотри|стереть|сотрите|скрой|скрыть)(?!\w)', re.I)
@@ -335,11 +364,46 @@ def _trim_from(clause):
 
 _WORD_NUMBERS = {'одну': 1, 'две': 2, 'два': 2, 'три': 3, 'четыре': 4, 'пять': 5}
 
+STYLE_WORDS = re.compile(r'стил[ьеия]|стилиз|мульт|аниме|акварел|комикс|нуар|киберпанк|ретро|винтаж', re.I)
+UPSCALE_WORDS = re.compile(r'1080|(?<![\w])[24]\s*k(?![\w])|(?<!\w)[24]\s*к(?!\w)|разрешени|апскейл|upscale|'
+                           r'(?:повыс|улучш)\w*\s+качеств|чётче|четче|резче', re.I)
+_TRIM_TARGET = re.compile(r'^(?:перв|последн|начал|конец|конц|\d|' + '|'.join(_WORD_NUMBERS) + r')', re.I)
+
+
+def is_generative_video_clause(clause) -> bool:
+    """«убери коробку», «добавь логотип», «в стиле аниме»; not «убери первые 2 секунды»."""
+    if GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause):
+        return not re.search(r'субтитр|склей|соедини|ускор|замедл', clause, re.I)
+    if REMOVE_WORDS.search(clause):
+        target = _after_verb(clause, REMOVE_WORDS)
+        return bool(target) and not _TRIM_TARGET.search(target)
+    return False
+
+
+def _generative_from(clause):
+    s = clause.casefold()
+    step = MediaStep(tool='video_generative', prompt=clause.strip(' ,.'))
+    m = re.search(r'(?:с|от)\s*' + _NUM + r'[\w-]*\s*(?:с|сек\w*)?\s*(?:по|до)\s*' + _NUM, s)
+    if m and _seconds_value(m.group(1)) < _seconds_value(m.group(2)):
+        step.start, step.end = _seconds_value(m.group(1)), _seconds_value(m.group(2))
+        # The model edits only the cut fragment: the time is not part of the prompt.
+        cut = re.compile(r'\s*(?:с|от)\s*' + _NUM + r'[\w-]*\s*(?:с|сек\w*)?\s*(?:по|до)\s*' + _NUM
+                         + r'[\w-]*\s*(?:секунд\w*|сек\.?|с\b)?', re.I)
+        step.prompt = cut.sub('', step.prompt).strip(' ,.') or step.prompt
+    return step
+
 
 def _video_steps(clause):
     """Every video step named in one clause; a clause may name several."""
     s = clause.casefold()
     found = []
+    if UPSCALE_WORDS.search(s):
+        res = '4k' if re.search(r'4\s*[kк]', s) else '2k' if re.search(r'2\s*[kк]', s) else '1080p'
+        found.append(MediaStep(tool='video_upscale', resolution=res))
+    if is_generative_video_clause(clause):
+        # The time range belongs to the edit, it is not a trim (decision Q32).
+        found.append(_generative_from(clause))
+        return found
     trim = _trim_from(clause)
     if trim is not None:
         found.append(trim)
@@ -372,7 +436,7 @@ def fallback_video_plan(text: str) -> MediaPlan:
     seen = set()
     unique = []
     for step in plan.steps:  # one trim/crop/speed; later duplicates are reported, not merged
-        if step.tool in ('video_trim', 'video_crop', 'video_speed') and step.tool in seen:
+        if step.tool in ('video_trim', 'video_crop', 'video_speed', 'video_upscale') and step.tool in seen:
             plan.unparsed.append(describe_step(step))
             continue
         seen.add(step.tool)
@@ -403,7 +467,8 @@ def _correct_trim(plan, text):
     Owner run rc9: «обрежь первую секунду» came back from the model as
     start 0, end 1 («оставить первые 1 с») — the opposite of the request.
     """
-    said = next((step for clause in clauses(text) for step in [_trim_from(clause)] if step is not None), None)
+    said = next((step for clause in clauses(text) if not is_generative_video_clause(clause)
+                 for step in [_trim_from(clause)] if step is not None), None)
     if said is None:
         return
     for index, step in enumerate(plan.steps):
