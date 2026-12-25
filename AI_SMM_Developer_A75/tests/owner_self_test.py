@@ -454,6 +454,10 @@ class Session:
         original = self.studio.append_chat
 
         def record(who, text, *a, **k):
+            if getattr(session.studio, '_result_effects', None) is not None:
+                # Deferred until the result commits; Studio calls append_chat again then
+                # (rc5 report showed every such message twice).
+                return original(who, text, *a, **k)
             line = f'{who}: {text}'
             session.chat.append(line)
             print('   ЧАТ ' + line.replace('\n', ' ')[:220], flush=True)

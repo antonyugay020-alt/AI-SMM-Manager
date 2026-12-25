@@ -27,6 +27,8 @@ if not errorlevel 1 goto :start
 if errorlevel 1 goto :failed
 copy /y "requirements.txt" ".venv\requirements.installed" >nul
 :start
+rem Once per PC: CUDA libraries for speech recognition on an NVIDIA card (shared folder).
+".venv\Scripts\python.exe" cuda_runtime.py --ensure
 ".venv\Scripts\python.exe" app.py
 set "APP_EXIT=%ERRORLEVEL%"
 if not "%APP_EXIT%"=="0" pause
