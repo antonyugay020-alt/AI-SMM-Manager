@@ -153,8 +153,11 @@ def key_source(provider: str) -> str:
     """'session', 'environment', 'keyring' or '' — for the settings screen."""
     name = _provider(provider)
     with _LOCK:
-        if (name == 'openai' and _OPENAI_KEY) or _SESSION_KEYS.get(name):
-            return 'session'
+        session = _OPENAI_KEY if name == 'openai' else _SESSION_KEYS.get(name)
+    if session:
+        # A key saved with «Запомнить» is both in the session and in the
+        # vault: show where it will be found after a restart.
+        return 'keyring' if _keyring_get(name) == session else 'session'
     if str(os.environ.get(PROVIDER_ENV[name], '') or '').strip():
         return 'environment'
     if _keyring_get(name):
