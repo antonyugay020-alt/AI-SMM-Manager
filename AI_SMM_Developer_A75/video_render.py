@@ -46,7 +46,7 @@ def find_fonts():
             return (bold if Path(bold).is_file() else regular), regular
     try:
         out = subprocess.run(['fc-match', '-f', '%{file}', 'sans:lang=ru'], capture_output=True, text=True,
-                             timeout=10, creationflags=_NO_WINDOW).stdout.strip()
+                             encoding='utf-8', errors='replace', timeout=10, creationflags=_NO_WINDOW).stdout.strip()
         if out and Path(out).is_file():
             return out, out
     except (OSError, subprocess.SubprocessError):

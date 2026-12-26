@@ -222,7 +222,7 @@ class PhotoToolsDialog(QDialog):
         self._refresh_working()
         if use_reference is False:
             self.use_reference.setChecked(False)
-        index = {'color': 0, 'remove': 1, 'generative': 2}.get(tab, 0)
+        index = {'color': 0, 'remove': 1, 'generative': 2, 'manual': 3}.get(tab, 0)
         self.tabs.setCurrentIndex(index)
         color = next((st for st in (plan.steps if plan else []) if st.tool == 'photo_color'), None)
         if color is not None:
@@ -241,7 +241,13 @@ class PhotoToolsDialog(QDialog):
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumSize(560, 520)
         self.preview.setStyleSheet('background:#0f1417; border-radius:6px;')
-        left.addWidget(self.preview, 1)
+        from PySide6.QtWidgets import QStackedWidget
+        from photo_manual_ui import ManualTab
+        self.manual = ManualTab(self)
+        self.stage = QStackedWidget()
+        self.stage.addWidget(self.preview)
+        self.stage.addWidget(self.manual.canvas)
+        left.addWidget(self.stage, 1)
         row = QHBoxLayout()
         self.compare = QPushButton('Удерживайте — оригинал')
         self.compare.pressed.connect(lambda: self._show(self.original_thumb))
@@ -271,7 +277,8 @@ class PhotoToolsDialog(QDialog):
         self.tabs.addTab(self._color_tab(), 'Цвет и стиль')
         self.tabs.addTab(self._remove_tab(), 'Удалить объект')
         self.tabs.addTab(self._kie_tab(prompt), 'ИИ-правка (Kie)')
-        self.tabs.currentChanged.connect(lambda _i: self._update_preview())
+        self.tabs.addTab(self.manual.controls, 'Ручная правка')
+        self.tabs.currentChanged.connect(self._tab_changed)
         right.addWidget(self.tabs, 1)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
@@ -459,9 +466,22 @@ class PhotoToolsDialog(QDialog):
         self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
 
+    def _tab_changed(self, _index):
+        manual = self.tabs.currentWidget() is self.manual.controls
+        if not manual and self.manual.canvas.mode == 'brush':
+            self.manual.brush_button.setChecked(False)
+        self.stage.setCurrentIndex(1 if manual else 0)
+        self._update_preview()
+
     def _update_preview(self):
         try:
-            self._show(self.apply_color(self.thumb, self.color_params()))
+            coloured = self.apply_color(self.thumb, self.color_params())
+            if self.tabs.currentWidget() is self.manual.controls:
+                self.manual.set_base(coloured)
+                return
+            if self.manual.pending():
+                coloured = self.manual.apply_to(coloured)
+            self._show(coloured)
         except Exception as exc:
             self.status.setText('Предпросмотр не построен: ' + str(exc))
 
@@ -483,11 +503,16 @@ class PhotoToolsDialog(QDialog):
             self.status.setText('Шаг отменён.')
 
     def bake_color(self):
-        """Apply pending colour settings to the working copy (before another step)."""
-        if not self.color_pending():
+        """Apply pending colour and manual settings to the working copy (before another step)."""
+        manual = self.manual.pending()
+        if not self.color_pending() and not manual:
             return
-        self._push(self.apply_color(self.working, self.color_params()))
+        image = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
+        if manual:
+            image = self.manual.apply_to(image)
         self.reset_color(update=False)
+        self.manual.reset(update=False)
+        self._push(image)
 
     def reset_color(self, update=True):
         for slider in (self.bright, self.contrast, self.saturation, self.warmth):
@@ -625,8 +650,10 @@ class PhotoToolsDialog(QDialog):
     def save_version(self):
         """One new project result; the source photo stays as it was."""
         final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
-        if not self.undo and not self.color_pending():
-            QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет или уберите объект.')
+        if self.manual.pending():
+            final = self.manual.apply_to(final)
+        if not self.undo and not self.color_pending() and not self.manual.pending():
+            QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.')
             return
         try:
             path = save_project_result(self.studio, self.project_id, final)
