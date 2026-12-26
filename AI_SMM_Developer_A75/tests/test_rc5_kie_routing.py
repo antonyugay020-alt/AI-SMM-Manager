@@ -19,8 +19,10 @@ from provider_errors import ProviderHTTPError
 
 NOKEY = {'AI_SMM_DISABLE_KEYRING': '1'}
 KIE = dict(NOKEY, KIE_AI_API_KEY='kie-test')
-DIRECT = dict(NOKEY, ANTHROPIC_API_KEY='sk-ant-test')
-BOTH = dict(KIE, ANTHROPIC_API_KEY='sk-ant-test')
+# 26.12.2026: the owner's own Anthropic key is a reserve used only with consent.
+DIRECT_NO_CONSENT = dict(NOKEY, ANTHROPIC_API_KEY='sk-ant-test')
+DIRECT = dict(DIRECT_NO_CONSENT, AI_SMM_ALLOW_DIRECT_FALLBACK='1')
+BOTH = dict(KIE, ANTHROPIC_API_KEY='sk-ant-test', AI_SMM_ALLOW_DIRECT_FALLBACK='1')
 
 
 def _message(text='Готово', model='claude-sonnet-5-5'):
@@ -67,6 +69,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(cr.claude_credentials(NOKEY), (None, ''))
         self.assertEqual(cr.claude_credentials(KIE), ('kie', 'kie-test'))
         self.assertEqual(cr.claude_credentials(DIRECT), ('direct', 'sk-ant-test'))
+        self.assertEqual(cr.claude_credentials(DIRECT_NO_CONSENT), (None, ''))   # a saved key is not consent
+        self.assertEqual(cr.claude_route(dict(DIRECT_NO_CONSENT, AI_SMM_CLAUDE_ROUTE='direct')), None)
         self.assertEqual(cr.claude_route(BOTH), 'kie')                     # cheaper path first
         self.assertEqual(cr.claude_route(dict(BOTH, AI_SMM_CLAUDE_ROUTE='direct')), 'direct')
         self.assertEqual(cr.claude_route(dict(KIE, AI_SMM_CLAUDE_ROUTE='direct')), 'kie')
@@ -117,6 +121,13 @@ class ClaudeThroughKieTests(unittest.TestCase):
         self.assertEqual(factory.call_args.args[2], 'direct')
         self.assertEqual(client.calls[0][:2], ('messages', 'stream'))
         self.assertEqual(ul.entries()[-1]['provider'], 'anthropic')
+
+    def test_direct_key_without_consent_sends_nothing(self):
+        client = StreamingClient()
+        with mock.patch.object(tp, '_make_anthropic_client', return_value=client):
+            with self.assertRaisesRegex(RuntimeError, 'Разрешить резерв'):
+                tp.call_text('anthropic/claude-haiku-5-5', [{'role': 'user', 'content': 'x'}], environ=DIRECT_NO_CONSENT)
+        self.assertEqual(client.calls, [])
 
     def test_no_key_sends_nothing(self):
         client = StreamingClient()

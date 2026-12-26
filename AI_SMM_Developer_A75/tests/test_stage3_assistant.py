@@ -18,6 +18,18 @@ import usage_ledger as ul
 from dialogue_runtime import DialogueContract, OPERATIONS
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 def snapshot(caps=None):
     return {'schema_version': 1, 'project_id': 'p1', 'current_message_id': 'message:1',
             'project': {'name': 'Аптека', 'category': 'Аптека', 'description': 'Сеть аптек'},

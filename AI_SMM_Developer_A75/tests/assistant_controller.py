@@ -61,6 +61,18 @@ class AssistantController:
         if launcher is not None and launcher.owns(plan.turn_id):
             return True  # шаг «Запуска проекта» уже подтверждён карточкой комплекта
         op = plan.action['operation']
+        from task_extraction import asks_to_add_tasks, task_from_utterance
+        add_request = (op not in EXECUTING and op not in NO_CARD
+                       and op not in ('image_edit', 'video_trim', 'video_edit')
+                       and asks_to_add_tasks(plan.utterance))
+        if add_request and not (card or {}).get('tasks'):
+            # The card model returned nothing (local mode in the owner 1.1.1-rc1 run) and the
+            # dialogue model answered «Задача добавлена» with nothing saved: take the task
+            # from the words themselves.
+            task = task_from_utterance(plan.utterance)
+            if task is not None:
+                card = dict(card or {}, tasks=[task], requirements=list((card or {}).get('requirements') or []))
+                card.pop('error', None)
         if card is None or op in NO_CARD or not card_needs_confirmation(card, op, plan.utterance):
             return True
         if card.get('error') and not card.get('tasks') and not card.get('requirements') and op not in EXECUTING:
@@ -86,10 +98,23 @@ class AssistantController:
             if choice in (RUN, SAVE) else []
         selected = dialog.selected_tasks()
         if not executes:
+            saved = False
             if choice == RUN and selected:
                 # «Сохранить отмеченное» on a plain answer: the tasks were dropped before 1.1.1.
                 add_tasks(studio.db, project_id, selected, source_turn=turn_id)
                 self.sync_tasks_document(project_id)
+                saved = True
+            if add_request:
+                # The program, not the model, reports what was saved.
+                if saved:
+                    reply = 'Сохранено в «Задачи»: ' + '; '.join(t['title'] for t in selected) + '.'
+                else:
+                    reply = 'Задача не сохранена.'
+                if saved_rules:
+                    reply += ' В правилах проекта: ' + '; '.join(saved_rules) + '.'
+                self._settle(plan, reply, status='saved_to_tasks' if saved else 'not_saved')
+                return False
+            if saved:
                 studio.append_chat('Система', f'Сохранено в «Задачи»: {len(selected)}.')
             if saved_rules:
                 studio.append_chat('Система', 'Сохранено в правилах проекта: ' + '; '.join(saved_rules))

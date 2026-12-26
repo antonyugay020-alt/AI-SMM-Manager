@@ -4,7 +4,9 @@ import re
 import unittest
 import unittest.mock
 from pathlib import Path
+from unittest import mock
 
+A75 = Path(__file__).resolve().parent
 APP = Path(__file__).with_name('app.py').read_text(encoding='utf-8')
 
 
@@ -21,7 +23,7 @@ class ReleaseTitle(unittest.TestCase):
         line = next(i for i, l in enumerate(APP.splitlines()) if 'ТЕСТОВЫЙ КАНДИДАТ' in l)
         guard = APP.splitlines()[line - 1]
         self.assertIn("RELEASE_STATUS != 'RELEASE'", guard)
-        self.assertIn('RELEASE_STATUS', APP.splitlines()[18])
+        self.assertIn('from version_info import APP_VERSION, BUILD_LABEL, RELEASE_STATUS', APP)
 
 
 class ProjectControlStatuses(unittest.TestCase):
@@ -122,3 +124,173 @@ class VoiceSpeed(unittest.TestCase):
         app.processEvents()
         self.assertEqual(loads, [1])
         self.assertIsNone(c.warm_up())
+
+
+class AddTaskWithoutCard(unittest.TestCase):
+    """Owner 1.1.1-rc1, local mode: «Добавь задачу снять рилс в пятницу» → «Задача добавлена», nothing saved."""
+
+    def run_gate(self, utterance, choice, card=None, op='respond'):
+        import sqlite3
+        import types
+        import assistant_controller as ac
+        import assistant_ui
+        from assistant_tasks import list_tasks
+        db = sqlite3.connect(':memory:')
+        chat, settled = [], []
+
+        class Studio:
+            pass
+        studio = Studio()
+        studio.db = db
+        studio.append_chat = lambda who, text: chat.append((who, text))
+        controller = ac.AssistantController(studio)
+        controller.sync_tasks_document = lambda _pid: None
+        controller._settle = lambda plan, reply, status: settled.append((reply, status))
+        controller._parent = lambda: None
+
+        class Dialog:
+            def __init__(self, card, **_kw):
+                self.card = card
+                self.choice = choice
+
+            def exec(self):
+                return 0
+
+            def selected_requirements(self):
+                return []
+
+            def selected_tasks(self):
+                return list(self.card['tasks'])
+        plan = types.SimpleNamespace(action={'operation': op}, utterance=utterance, project_id='p1', turn_id='t1')
+        with unittest.mock.patch.object(assistant_ui, 'TaskCardDialog', Dialog):
+            go_on = controller.card_gate(plan, card, {'cloud': False})
+        return go_on, settled, [t['title'] for t in list_tasks(db, 'p1')]
+
+    def test_task_taken_from_words_and_saved(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Добавь задачу снять рилс в пятницу.', assistant_ui.RUN)
+        self.assertFalse(go_on)                       # the model's own «добавлена» is not shown
+        self.assertEqual(titles, ['Снять рилс в пятницу'])
+        self.assertEqual(settled[0], ('Сохранено в «Задачи»: Снять рилс в пятницу.', 'saved_to_tasks'))
+
+    def test_declined_card_says_not_saved(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Добавь задачу снять рилс', assistant_ui.EDIT)
+        self.assertFalse(go_on)
+        self.assertEqual(titles, [])
+        self.assertEqual(settled[0][1], 'not_saved')
+
+    def test_plain_question_goes_on_untouched(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Как лучше снять рилс?', assistant_ui.RUN)
+        self.assertTrue(go_on)
+        self.assertEqual((settled, titles), ([], []))
+
+
+class HonestPlainAnswers(unittest.TestCase):
+    def test_claims_get_a_note_offers_do_not(self):
+        import reply_honesty as rh
+        for text in ('Задача добавлена.', 'Добавляю в «Задачи»: снять рилс в пятницу.', 'Я удалил старый план.',
+                     'Стратегия обновлена с учётом доставки.'):
+            self.assertIn(rh.NOTE, rh.honest_reply(text, 'respond'), text)
+        for text in ('Могу создать документ с задачами. Создать?', 'До свидания! Если понадобится — напишите.',
+                     'В контент-плане 7 постов, хэштеги указаны.', 'Готов помочь со стратегией.'):
+            self.assertEqual(rh.honest_reply(text, 'respond'), text, text)
+        self.assertEqual(rh.honest_reply('Задача добавлена.', 'clarify'), 'Задача добавлена.')
+
+    def test_dialogue_shows_the_checked_reply(self):
+        caller = method('_apply_dialogue_finished')
+        block = caller[caller.index("if op in ('respond','clarify'):"):caller.index("if op=='cancel_pending':")]
+        self.assertIn('honest_reply(', block)
+        self.assertIn("append_chat('AI-менеджер',reply)", block)
+
+
+class MediaStartNeverSilent(unittest.TestCase):
+    def test_not_started_media_answers_when_nothing_was_said(self):
+        caller = method('_apply_dialogue_finished')
+        block = caller[caller.index("elif op in ('image_edit','video_trim','video_edit'):"):]
+        block = block[:block.index('            else:\n                request,context')]
+        self.assertIn("said=getattr(self,'_chat_serial',0)", block)
+        self.assertIn("getattr(self,'_chat_serial',0)==said", block)
+        self.assertIn('Обработка не запущена', block)
+        self.assertIn("self._chat_serial=getattr(self,'_chat_serial',0)+1", method('append_chat'))
+
+
+class SelfTestChatActions(unittest.TestCase):
+    def test_step_is_registered_and_checks_the_database(self):
+        import owner_self_test as st
+        self.assertIn('chat_actions', [k for k, _n, _t in st.STEPS])
+        src = Path(st.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def chat_actions(self, shots):'):src.index('    def intake(self, shots):')]
+        for needle in ('list_tasks(', 'list_rules(', 'active_section', 'SELECT title FROM manager_documents',
+                       'SELECT 1 FROM projects'):
+            self.assertIn(needle, body)
+
+
+class KieOnlyRouting(unittest.TestCase):
+    """26.12.2026: models only through Kie; the owner's own Anthropic/OpenAI keys only as an agreed reserve."""
+    def tearDown(self):
+        import direct_fallback
+        direct_fallback.allow(False)
+
+    def test_saved_key_is_not_consent(self):
+        import claude_route as cr, direct_fallback
+        env = {'AI_SMM_DISABLE_KEYRING': '1', 'ANTHROPIC_API_KEY': 'sk-ant-x'}
+        self.assertEqual(cr.claude_credentials(env), (None, ''))
+        direct_fallback.allow(True)
+        self.assertEqual(cr.claude_credentials(env), ('direct', 'sk-ant-x'))
+        self.assertEqual(cr.claude_credentials(dict(env, KIE_AI_API_KEY='k')), ('kie', 'k'))
+
+    def test_openai_text_needs_consent(self):
+        import text_providers as tp
+        env = {'AI_SMM_DISABLE_KEYRING': '1', 'OPENAI_API_KEY': 'sk-x', 'AI_SMM_ENABLE_OPENAI_API': '1'}
+        with mock.patch.object(tp, '_chat_request') as sent:
+            with self.assertRaisesRegex(RuntimeError, 'Разрешить резерв'):
+                tp.call_text('openai/gpt-x', [{'role': 'user', 'content': 'x'}], environ=env)
+        sent.assert_not_called()
+
+    def test_cloud_photo_goes_to_kie(self):
+        src = (A75 / 'app.py').read_text(encoding='utf-8')
+        self.assertNotIn('api.openai.com', src)
+        self.assertNotIn('get_openai_key', src)
+        self.assertIn('pt.kie_edit(', src[src.index('class CloudEditWorker(QThread):'):])
+        self.assertIn("get_api_key('kie')", method('cloud_generate'))
+        self.assertIn('kie_edit_price()', method('cloud_generate'))
+
+    def test_keys_dialog_offers_session_consent(self):
+        src = (A75 / 'api_keys_panel.py').read_text(encoding='utf-8')
+        self.assertIn('direct_fallback.allow', src)
+        self.assertIn('Разрешить резерв в этой сессии', src)
+
+
+class VideoSourcePreview(unittest.TestCase):
+    def test_first_frame_and_caption(self):
+        import shutil, subprocess, tempfile
+        import video_preview as vp
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+            self.skipTest('FFmpeg не установлен')
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / 'clip.mp4'
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                            'testsrc=size=320x240:rate=25', '-t', '2', str(clip)], check=True)
+            frame = vp.frame(clip)
+            self.assertTrue(frame and frame.is_file() and frame.stat().st_size > 0)
+            self.assertIn('320×240', vp.caption(clip))
+            self.assertTrue(vp.is_video(clip))
+
+    def test_source_pane_uses_the_frame(self):
+        block = APP
+        start = block.index("        pix = QPixmap(str(self.path))")
+        self.assertIn('vp.frame(self.path)', block[start:start + 1200])
+        self.assertNotIn('(видео/аудио или неподдерживаемый формат)', block)
+
+
+class SelfTestDocumentButtons(unittest.TestCase):
+    def test_step_is_registered_and_checks_each_button(self):
+        import owner_self_test as st
+        self.assertIn('document_buttons', [k for k, _n, _t in st.STEPS])
+        src = Path(st.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def document_buttons(self, shots):'):src.index('    def intake(self, shots):')]
+        for needle in ('create_manager_document()', 'save_manager_document()', 'rename_manager_document()',
+                       'move_manager_document()', 'delete_manager_document()', 'backup_and_delete(pid'):
+            self.assertIn(needle, body)

@@ -101,6 +101,18 @@ def asks_to_add_tasks(utterance) -> bool:
     return bool(_ADD_TO_TASKS.search(str(utterance or '')))
 
 
+_ADD_PREFIX = re.compile(r'^\W*(пожалуйста\W+)?(добав|запиш|внеси|занеси|постав)\w*\s+(мне\s+)?(в\s+)?(задач\w*|список\s+задач)\s*[:,\-–—]?\s*', re.I)
+
+
+def task_from_utterance(utterance) -> dict | None:
+    """One task straight from «Добавь задачу …» when the model card has none."""
+    text = ' '.join(str(utterance or '').split())
+    title = _ADD_PREFIX.sub('', text).strip(' .!?;:')
+    if not title or title.casefold() == text.strip(' .!?;:').casefold() and not asks_to_add_tasks(text):
+        return None
+    return {'title': (title[:1].upper() + title[1:])[:200], 'section': 'tasks', 'details': ''}
+
+
 def card_needs_confirmation(card, operation, utterance=None) -> bool:
     """Show the card for new work, several tasks or new requirements (Q20).
 

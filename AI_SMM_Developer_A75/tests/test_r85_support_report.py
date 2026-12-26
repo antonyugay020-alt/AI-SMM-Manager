@@ -5,6 +5,18 @@ from unittest.mock import patch
 import diagnostic_report as dr
 from ollama_resilience import request_chat,OllamaStageError
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class SupportReport(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)

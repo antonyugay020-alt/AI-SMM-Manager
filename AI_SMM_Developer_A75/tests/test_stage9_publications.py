@@ -47,6 +47,18 @@ DATED_PLAN = '''| Дата | Формат | Тема | Подпись | Хэшт
 '''
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 def make_db():
     db = sqlite3.connect(':memory:')
     from application_bootstrap import install_schema

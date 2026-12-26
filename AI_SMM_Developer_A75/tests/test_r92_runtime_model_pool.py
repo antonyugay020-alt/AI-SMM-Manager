@@ -7,6 +7,18 @@ import review_qualification as qualification
 from qualification_fixture import qualification_reply
 from review_arbitration import adjudicate_findings
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class RuntimePoolTests(unittest.TestCase):
     def setUp(self):
         self.env=patch.dict(os.environ,{},clear=True);self.env.start();self.addCleanup(self.env.stop)

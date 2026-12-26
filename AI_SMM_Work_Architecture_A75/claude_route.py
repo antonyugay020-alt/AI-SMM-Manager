@@ -3,7 +3,8 @@
 Qt-free. Claude доступен двумя путями:
 - через Kie (ключ Kie): тот же формат Anthropic Messages на https://api.kie.ai/claude,
   примерно в 2,5 раза дешевле прямого API; по умолчанию, когда ключ Kie сохранён;
-- напрямую (ключ Anthropic): запасной путь, если ключа Kie нет.
+- напрямую (ключ Anthropic): только резерв, который владелец разрешил в этой сессии
+  (direct_fallback, решение 26.12.2026); сохранённый ключ сам по себе согласием не считается.
 AI_SMM_CLAUDE_ROUTE=direct|kie выбирает путь явно, когда сохранены оба ключа.
 
 Kie обрывает запрос без потоковой передачи примерно через 60 секунд (HTTP 500),
@@ -40,9 +41,14 @@ def _key(provider, environ):
 
 
 def claude_credentials(environ=None):
-    """('kie' | 'direct', key) for Claude, or (None, '') when no key is saved."""
+    """('kie' | 'direct', key) for Claude, or (None, '') when no key may be used.
+
+    Kie first. The owner's Anthropic key only as a reserve the owner allowed
+    in this session (direct_fallback); a saved key alone is not consent."""
+    from direct_fallback import allowed
     env = os.environ if environ is None else environ
     kie, direct = _key('kie', environ), _key('anthropic', environ)
+    direct = direct if direct and allowed(environ) else ''
     wanted = str(env.get(ROUTE_ENV, '') or '').strip().casefold()
     if wanted == 'direct' and direct:
         return 'direct', direct

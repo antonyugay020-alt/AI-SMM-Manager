@@ -49,7 +49,7 @@ CTA: «Сохраните пост.»
 
 
 class KieOutageTest(unittest.TestCase):
-    def _run(self, keys, outcomes):
+    def _run(self, keys, outcomes, environ=None):
         calls = []
 
         def fake(provider, model_id, messages, timeout, api_key, temperature, response_format=None, route='direct'):
@@ -62,15 +62,24 @@ class KieOutageTest(unittest.TestCase):
                 mock.patch.object(tp, '_kie_backup_model', lambda *a, **k: None), \
                 mock.patch('claude_route._key', lambda provider, environ=None: keys.get(provider, '')), \
                 mock.patch.object(tp.time, 'sleep') as sleep:
-            text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}], environ={})
+            text = tp.call_text('anthropic/claude-sonnet-5-5', [{'role': 'user', 'content': 'x'}],
+                                environ={} if environ is None else environ)
         return text, calls, sleep
 
     def test_direct_key_takes_over_at_once(self):
         text, calls, sleep = self._run({'kie': 'K', 'anthropic': 'A'},
-                                       [ProviderHTTPError('anthropic API', 500), 'готово'])
+                                       [ProviderHTTPError('anthropic API', 500), 'готово'],
+                                       environ={'AI_SMM_ALLOW_DIRECT_FALLBACK': '1'})
         self.assertEqual(text['message']['content'], 'готово')
         self.assertEqual(calls, [('kie', 'K'), ('direct', 'A')])
         sleep.assert_not_called()
+
+    def test_direct_key_without_consent_stays_on_kie(self):
+        # 26.12.2026: a saved Anthropic key alone is not consent; Kie retries after a pause.
+        text, calls, sleep = self._run({'kie': 'K', 'anthropic': 'A'},
+                                       [ProviderHTTPError('anthropic API', 500), 'готово'])
+        self.assertEqual(calls, [('kie', 'K'), ('kie', 'K')])
+        sleep.assert_called_once_with(tp.KIE_OUTAGE_PAUSE)
 
     def test_kie_only_retries_after_pause(self):
         text, calls, sleep = self._run({'kie': 'K'}, [ProviderHTTPError('anthropic API', 503), 'ок'])

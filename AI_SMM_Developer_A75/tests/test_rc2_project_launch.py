@@ -18,6 +18,18 @@ import project_advisor as adv
 import project_launch as L
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 def make_db():
     db = sqlite3.connect(':memory:')
     db.execute('CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, description TEXT)')
