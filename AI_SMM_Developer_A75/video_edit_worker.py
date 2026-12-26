@@ -50,6 +50,11 @@ def _video(path) -> bool:
 
 def clips_for_join(studio, source) -> tuple:
     """The montage timeline in its order; otherwise the selected or all video sources."""
+    editor = getattr(studio, 'video_editor', None)
+    if editor is not None:
+        clips = [str(c) for c in editor.timeline_videos() if _video(c)]
+        if len(clips) >= 2:
+            return tuple(clips)
     timeline = getattr(studio, 'video_timeline', None)
     if timeline is not None:
         clips = [timeline.item(i).data(_user_role()) for i in range(timeline.count())]
