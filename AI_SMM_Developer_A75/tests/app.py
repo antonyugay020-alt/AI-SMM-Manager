@@ -1564,7 +1564,20 @@ class Studio(QMainWindow):
             button.clicked.connect(handler)
             video_controls.addWidget(button)
         video_edit_layout.addLayout(video_controls)
-        video_edit_layout.addWidget(QLabel('Черновик монтажа: экспорт и воспроизведение видео пока не подключены.'))
+        # 1.2: the timeline is joined by the same FFmpeg path as «склей ролики» in the chat.
+        assemble_row = QHBoxLayout()
+        self.video_assemble_aspect = QComboBox()
+        self.video_assemble_aspect.addItems(['Формат как у роликов', '9:16 (Reels, сторис)', '4:5', '1:1', '16:9'])
+        assemble_row.addWidget(self.video_assemble_aspect)
+        self.video_assemble_subtitles = QCheckBox('Субтитры по речи')
+        assemble_row.addWidget(self.video_assemble_subtitles)
+        self.video_assemble_button = QPushButton('▶ Собрать видео')
+        self.video_assemble_button.clicked.connect(self.assemble_video_timeline)
+        assemble_row.addWidget(self.video_assemble_button)
+        video_edit_layout.addLayout(assemble_row)
+        video_edit_layout.addWidget(QLabel('Расставьте ролики по порядку и нажмите «Собрать видео»: итог сохраняется '
+                                           'отдельным файлом, исходники не меняются. Обрезка, цвет, скорость и ИИ-правка — '
+                                           'командой в чат. Двойной клик открывает файл в проигрывателе Windows.'))
         video_split.addWidget(video_edit_panel)
         video_split.setSizes([330, 700])
         video_layout.addWidget(video_split)
@@ -1801,6 +1814,13 @@ class Studio(QMainWindow):
         # Spare height is consumed only by this spacer, not by the project area.
         sl.addStretch(1)
         self.statusBar().showMessage(f'Версия {APP_VERSION} · Данные: {ROOT}')
+        # 1.2: on a PC whose profile cannot run the local image editor (8 GB: RTX 2080)
+        # the photo «AI-правка» starts on Kie, not on the tens-of-GB local model.
+        try:
+            from hardware_profile import select_profile
+            self.engine_mode = 0 if select_profile().get('local_image_edit') else 1
+        except Exception:
+            self.engine_mode = 1
         from mouse_actions_ui import MouseActions
         self.mouse = MouseActions(self)
         self.mouse.install()
@@ -3080,9 +3100,31 @@ class Studio(QMainWindow):
         if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
             self.video_preview.show_file(path)
         else:
-            self.video_preview.show_file(None)
-            QMessageBox.information(self, 'Просмотр файла',
-                'Встроенный видеоплеер и аудиоплеер пока не подключены. Файл можно добавить на монтажную шкалу.')
+            # The first frame is shown; playback goes to the system player.
+            self.video_preview.show_file(path)
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def assemble_video_timeline(self):
+        """Join the timeline clips in their order (plus format and subtitles if chosen)."""
+        clips = [self.video_timeline.item(i).data(Qt.UserRole) for i in range(self.video_timeline.count())]
+        clips = [c for c in clips if c and Path(c).suffix.lower() in {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v'}]
+        if len(clips) < 2:
+            QMessageBox.information(self, 'Собрать видео',
+                                    'Добавьте на монтажную шкалу хотя бы два видеоролика.')
+            return None
+        aspect = self.video_assemble_aspect.currentText().split(' ')[0]
+        words = ['склей ролики с монтажной шкалы']
+        if ':' in aspect:
+            words.append('в формат ' + aspect)
+        if self.video_assemble_subtitles.isChecked():
+            words.append('и добавь субтитры')
+        self.source.show_file(clips[0])
+        from video_edit_worker import start_video_edit
+        self.video_worker = start_video_edit(self, None, ' '.join(words))
+        if self.video_worker is not None and hasattr(self, 'ai_status'):
+            self.ai_status.setText('Обработка видео…')
+        return self.video_worker
 
     def add_video_timeline_items(self):
         for item in self.video_media_list.selectedItems():
@@ -3552,7 +3594,7 @@ class Studio(QMainWindow):
         self.append_chat('Ошибка выделения',error)
 
     def show_engines(self):
-        dialog=QDialog(self); dialog.setWindowTitle('AI-движки · Stage 28'); dialog.resize(540,350)
+        dialog=QDialog(self); dialog.setWindowTitle('AI-движки'); dialog.resize(540,350)
         layout=QVBoxLayout(dialog)
         layout.addWidget(QLabel('AI-агент использует доступные инструменты. Облачные операции — только с разрешения.'))
         layout.addWidget(QLabel('Состояние: '+', '.join(k+': '+('доступно' if v else 'не подключено') for k,v in available_tools().items())))

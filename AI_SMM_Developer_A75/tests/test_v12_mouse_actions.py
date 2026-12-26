@@ -283,5 +283,78 @@ class StudioMouseActions(unittest.TestCase):
                                              'Перенести в > Готово', 'Скопировать текст', 'Удалить задачу'])
 
 
+MONTAGE_SCRIPT = textwrap.dedent(r"""
+import faulthandler, json, subprocess, sys, time
+faulthandler.dump_traceback_later(200, exit=True)
+from pathlib import Path
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox, QListWidgetItem
+messages = []
+QMessageBox.warning = staticmethod(lambda *a, **k: messages.append(a[1:]))
+QMessageBox.information = staticmethod(lambda *a, **k: messages.append(a[1:]))
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+import app as appmod
+qapp = QApplication.instance() or QApplication([])
+studio = appmod.Studio(); studio.resize(1400, 900); studio.show()
+pid = studio.core.projects.create(appmod.storage_base(), 'Видео', 'Видео', '', appmod.now())
+studio.refresh_projects(pid)
+def pump(n=8):
+    for _ in range(n):
+        qapp.processEvents(); time.sleep(0.02)
+media = Path(sys.argv[1]); clips = []
+for i, colour in enumerate(('red', 'blue')):
+    clip = media / f'клип {i}.mp4'
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                    f'color=c={colour}:s=320x240:d=1', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono',
+                    '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)], check=True)
+    clips.append(str(clip))
+studio.show_section('content'); pump()
+out = {'engine_mode': studio.engine_mode}
+out['one_clip'] = studio.assemble_video_timeline() is None
+for clip in clips:
+    entry = QListWidgetItem(Path(clip).name); entry.setData(Qt.UserRole, clip); studio.video_timeline.addItem(entry)
+studio.video_assemble_aspect.setCurrentIndex(1)
+worker = studio.assemble_video_timeline()
+out['started'] = worker is not None
+for _ in range(600):
+    pump(1)
+    if worker is not None and worker.isFinished(): break
+pump(20)
+done = sorted(p for p in studio.core.workspace(pid).joinpath('processed').glob('*.mp4'))
+out['outputs'] = len(done)
+if done:
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                            'stream=width,height:format=duration', '-of', 'json', str(done[-1])],
+                           capture_output=True, text=True, encoding='utf-8')
+    info = json.loads(probe.stdout)
+    out['size'] = [info['streams'][0]['width'], info['streams'][0]['height']]
+    out['duration'] = float(info['format']['duration'])
+out['messages'] = [list(map(str, x)) for x in messages]
+studio.close(); pump()
+print('RESULT' + json.dumps(out, ensure_ascii=False), flush=True)
+""")
+
+
+class MontagePage(unittest.TestCase):
+    @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'FFmpeg is not installed')
+    def test_assemble_button_joins_the_timeline(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as media:
+            env = dict(os.environ, AI_SMM_TEST_ROOT=home, QT_QPA_PLATFORM='offscreen',
+                       AI_SMM_DISABLE_KEYRING='1', ANTHROPIC_API_KEY='', KIE_AI_API_KEY='')
+            proc = subprocess.run([sys.executable, '-c', MONTAGE_SCRIPT, media], cwd=str(HERE), env=env,
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=400)
+        line = [l for l in proc.stdout.splitlines() if l.startswith('RESULT')]
+        self.assertTrue(line, proc.stdout[-2000:] + proc.stderr[-4000:])
+        out = json.loads(line[0][6:])
+        self.assertTrue(out['one_clip'])                  # fewer than two clips: explained, nothing started
+        self.assertEqual(len(out['messages']), 1)
+        self.assertTrue(out['started'])
+        self.assertEqual(out['outputs'], 1)
+        width, height = out['size']
+        self.assertAlmostEqual(width / height, 9 / 16, places=1)
+        self.assertGreater(out['duration'], 1.5)          # both one-second clips are in the result
+        self.assertEqual(out['engine_mode'], 1)           # no local image editor on this machine: Kie
+
+
 if __name__ == '__main__':
     unittest.main()
