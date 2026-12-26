@@ -119,7 +119,8 @@ class VoiceSpeed(unittest.TestCase):
                 loads.append(1)
                 T.loaded = True
         c = voice_ui.VoiceController(voices_dir=Path('.'), transcriber=T(), synthesizer=object())
-        job = c.warm_up()
+        with mock.patch.dict(os.environ, {'QT_QPA_PLATFORM': 'windows'}):   # as in the real program
+            job = c.warm_up()
         job.wait(5000)
         app.processEvents()
         self.assertEqual(loads, [1])
@@ -373,6 +374,8 @@ class VoiceWarmUpNeverDownloads(unittest.TestCase):
     def test_warm_up_skips_a_model_that_is_not_on_disk(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        self.assertIn("os.environ.get('QT_QPA_PLATFORM', '').strip() == 'offscreen'",
+                      Path(__file__).with_name('voice_ui.py').read_text(encoding='utf-8'))
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         import voice_ui
@@ -387,7 +390,8 @@ class VoiceWarmUpNeverDownloads(unittest.TestCase):
             def load(self):
                 loads.append(1)
         controller = voice_ui.VoiceController(None, voices_dir=Path('.'), transcriber=T())
-        job = controller.warm_up()
+        with mock.patch.dict(os.environ, {'QT_QPA_PLATFORM': 'windows'}):
+            job = controller.warm_up()
         if job is not None:
             job.wait(5000)
         app.processEvents()

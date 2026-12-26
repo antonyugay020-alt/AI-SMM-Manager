@@ -250,6 +250,10 @@ class VoiceController(QObject):
             return None
         if os.environ.get('AI_SMM_NO_VOICE_WARMUP', '').strip() == '1':
             return None
+        if os.environ.get('QT_QPA_PLATFORM', '').strip() == 'offscreen':
+            # Window tests without a screen end their process without closing the window;
+            # a warm-up thread still running then aborts the process (CI run of 1.1.1-rc4).
+            return None
 
         def load_if_cached():
             # Never download at program start: the first phrase downloads the model as before.
