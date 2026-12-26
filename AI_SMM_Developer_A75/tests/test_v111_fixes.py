@@ -122,3 +122,64 @@ class VoiceSpeed(unittest.TestCase):
         app.processEvents()
         self.assertEqual(loads, [1])
         self.assertIsNone(c.warm_up())
+
+
+class AddTaskWithoutCard(unittest.TestCase):
+    """Owner 1.1.1-rc1, local mode: «Добавь задачу снять рилс в пятницу» → «Задача добавлена», nothing saved."""
+
+    def run_gate(self, utterance, choice, card=None, op='respond'):
+        import sqlite3
+        import types
+        import assistant_controller as ac
+        import assistant_ui
+        from assistant_tasks import list_tasks
+        db = sqlite3.connect(':memory:')
+        chat, settled = [], []
+
+        class Studio:
+            pass
+        studio = Studio()
+        studio.db = db
+        studio.append_chat = lambda who, text: chat.append((who, text))
+        controller = ac.AssistantController(studio)
+        controller.sync_tasks_document = lambda _pid: None
+        controller._settle = lambda plan, reply, status: settled.append((reply, status))
+        controller._parent = lambda: None
+
+        class Dialog:
+            def __init__(self, card, **_kw):
+                self.card = card
+                self.choice = choice
+
+            def exec(self):
+                return 0
+
+            def selected_requirements(self):
+                return []
+
+            def selected_tasks(self):
+                return list(self.card['tasks'])
+        plan = types.SimpleNamespace(action={'operation': op}, utterance=utterance, project_id='p1', turn_id='t1')
+        with unittest.mock.patch.object(assistant_ui, 'TaskCardDialog', Dialog):
+            go_on = controller.card_gate(plan, card, {'cloud': False})
+        return go_on, settled, [t['title'] for t in list_tasks(db, 'p1')]
+
+    def test_task_taken_from_words_and_saved(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Добавь задачу снять рилс в пятницу.', assistant_ui.RUN)
+        self.assertFalse(go_on)                       # the model's own «добавлена» is not shown
+        self.assertEqual(titles, ['Снять рилс в пятницу'])
+        self.assertEqual(settled[0], ('Сохранено в «Задачи»: Снять рилс в пятницу.', 'saved_to_tasks'))
+
+    def test_declined_card_says_not_saved(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Добавь задачу снять рилс', assistant_ui.EDIT)
+        self.assertFalse(go_on)
+        self.assertEqual(titles, [])
+        self.assertEqual(settled[0][1], 'not_saved')
+
+    def test_plain_question_goes_on_untouched(self):
+        import assistant_ui
+        go_on, settled, titles = self.run_gate('Как лучше снять рилс?', assistant_ui.RUN)
+        self.assertTrue(go_on)
+        self.assertEqual((settled, titles), ([], []))
