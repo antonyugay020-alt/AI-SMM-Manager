@@ -1237,14 +1237,19 @@ class Preview(QWidget):
 class DocumentDragList(QListWidget):
     """Drag a document id (not its title) to a destination section."""
     def startDrag(self, supportedActions):
+        # 1.2: every selected document travels; Ctrl on drop copies instead of moving.
+        ids = [i.data(Qt.UserRole) for i in self.selectedItems() if i.data(Qt.UserRole)]
         item = self.currentItem()
-        if item is None or not item.data(Qt.UserRole):
+        if not ids and item is not None and item.data(Qt.UserRole):
+            ids = [item.data(Qt.UserRole)]
+        if not ids:
             return
+        from mouse_actions_ui import DOC_MIME, encode_ids
         mime = QMimeData()
-        mime.setData('application/x-ai-smm-document', str(item.data(Qt.UserRole)).encode('ascii'))
+        mime.setData(DOC_MIME, encode_ids(ids))
         drag = QDrag(self)
         drag.setMimeData(mime)
-        drag.exec(Qt.MoveAction)
+        drag.exec(Qt.MoveAction | Qt.CopyAction, Qt.MoveAction)
 
 class SectionDropButton(QPushButton):
     def __init__(self, title, kind, owner):
@@ -1257,14 +1262,24 @@ class SectionDropButton(QPushButton):
             event.acceptProposedAction()
         else:
             event.ignore()
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasFormat('application/x-ai-smm-document'):
+            copy = bool(event.modifiers() & Qt.ControlModifier)
+            event.setDropAction(Qt.CopyAction if copy else Qt.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
     def dropEvent(self, event):
+        from mouse_actions_ui import decode_ids
         try:
-            doc_id = bytes(event.mimeData().data('application/x-ai-smm-document')).decode('ascii')
+            ids = decode_ids(event.mimeData().data('application/x-ai-smm-document'))
         except (ValueError, UnicodeDecodeError):
             event.ignore()
             return
-        if self.owner.relocate_document(doc_id, self.kind):
-            event.acceptProposedAction()
+        copy = bool(event.modifiers() & Qt.ControlModifier)
+        if self.owner.mouse.drop_on_section(ids, self.kind, copy):
+            event.setDropAction(Qt.CopyAction if copy else Qt.MoveAction)
+            event.accept()
         else:
             event.ignore()
 
@@ -1786,6 +1801,10 @@ class Studio(QMainWindow):
         # Spare height is consumed only by this spacer, not by the project area.
         sl.addStretch(1)
         self.statusBar().showMessage(f'Версия {APP_VERSION} · Данные: {ROOT}')
+        from mouse_actions_ui import MouseActions
+        self.mouse = MouseActions(self)
+        self.mouse.install()
+        self.board_task_changed = self.mouse.board_task_changed
         self.refresh_projects()
         self.show_section('overview')
 
@@ -2512,22 +2531,7 @@ class Studio(QMainWindow):
             self.document_list.setCurrentRow(self.document_ids.index(doc_id))
 
     def document_context_menu(self, point):
-        item = self.document_list.itemAt(point)
-        if item is None:
-            return
-        self.document_list.setCurrentItem(item)
-        menu = QMenu(self)
-        rename = menu.addAction('Переименовать')
-        move = menu.addAction('Переместить в раздел…')
-        menu.addSeparator()
-        delete = menu.addAction('Удалить документ…')
-        selected = menu.exec(self.document_list.mapToGlobal(point))
-        if selected == rename:
-            self.rename_manager_document()
-        elif selected == move:
-            self.move_manager_document()
-        elif selected == delete:
-            self.delete_manager_document()
+        self.mouse.document_menu(point)
 
     def delete_manager_document(self):
         if not self.current_project or not self.active_document_id:
@@ -2536,7 +2540,8 @@ class Studio(QMainWindow):
         title = self.document_title.text().strip()
         answer = QMessageBox.question(
             self, 'Удалить документ',
-            f'Удалить документ «{title}» из текущего проекта?\nЭто действие нельзя отменить.',
+            f'Переместить документ «{title}» в корзину?\nЕго можно восстановить 30 дней: '
+            'правый клик по списку → «Корзина…».',
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
@@ -2544,16 +2549,20 @@ class Studio(QMainWindow):
         # A backup failure or rejected project scope must not clear the editor.
         project_id = self.current_project
         document_id = self.active_document_id
+        mouse = getattr(self, 'mouse', None)
+        kept = mouse.snapshot([document_id]) if mouse is not None else None
         try:
             receipt = self.core.controls.backup_and_delete(
                 project_id, 'documents', selected_ids=(document_id,))
         except Exception as exc:
             QMessageBox.warning(self, 'Документ не удалён', str(exc))
             return
+        if kept:
+            mouse.remember(kept, receipt)      # 1.2: restorable from the project trash
         self.active_document_id = None
         self.load_manager_documents()
         self.statusBar().showMessage(
-            'Документ удалён; резервная копия: ' + str(receipt.backup))
+            'Документ в корзине; резервная копия: ' + str(receipt.backup))
 
     def refresh_document_preview(self, *_):
         """Render Markdown safely without altering the source stored in the project DB."""
@@ -4499,9 +4508,11 @@ class Studio(QMainWindow):
             self.append_chat('Система','Удаление отменено. Данные не изменены.')
             return True
         try:
-            receipt=self.core.controls.backup_and_delete(
-                pid, scope, selected_ids=tuple(r[0] for r in selected)
-                    if scope=='documents' else ())
+            if scope=='documents':
+                from object_actions import trash_documents
+                receipt=trash_documents(self.core,pid,tuple(r[0] for r in selected))
+            else:
+                receipt=self.core.controls.backup_and_delete(pid, scope, selected_ids=())
             if scope in ('project','documents'):
                 self.active_document_id=None
             if scope=='project' and hasattr(self,'_pending_ai_tasks'):
@@ -4552,7 +4563,12 @@ class Studio(QMainWindow):
             return {'status':'cancelled','completion_verified':False,
                     'reply':'Удаление отменено. Данные не изменены.'}
         try:
-            receipt=self.core.controls.backup_and_delete(pid,scope,selected_ids=tuple(target_ids))
+            if scope=='documents':
+                # 1.2: a document deleted from the chat also lands in the project trash.
+                from object_actions import trash_documents
+                receipt=trash_documents(self.core,pid,tuple(target_ids))
+            else:
+                receipt=self.core.controls.backup_and_delete(pid,scope,selected_ids=tuple(target_ids))
             if scope in ('project','documents'):self.active_document_id=None
             if scope=='project' and hasattr(self,'_pending_ai_tasks'):
                 self._pending_ai_tasks.pop(pid,None)

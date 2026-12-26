@@ -523,6 +523,26 @@ def set_task_status(text: str, item: TaskItem, status: str) -> str:
     return '\n'.join(lines) + ('\n' if str(text).endswith('\n') else '')
 
 
+def remove_task(text: str, item: TaskItem) -> str:
+    """Delete a board card from the document text, with its indented detail lines."""
+    if item.line < 0:
+        table = find_table(text, 'статус', 'status', 'состояни')
+        if table is None or item.row >= len(table.rows):
+            raise ValueError('Таблица задач изменилась')
+        rows = [list(r) for i, r in enumerate(table.rows) if i != item.row]
+        return replace_table(text, table, table.header, rows)
+    lines = str(text).splitlines()
+    pattern = _NUMBERED if item.kind == 'numbered' else _CHECK
+    if item.line >= len(lines) or not pattern.match(lines[item.line]):
+        raise ValueError('Список задач изменился')
+    end = item.line + 1
+    while end < len(lines) and lines[end].strip() and lines[end][:1] in (' ', '\t') \
+            and not _CHECK.match(lines[end]):
+        end += 1
+    del lines[item.line:end]
+    return '\n'.join(lines) + ('\n' if str(text).endswith('\n') else '')
+
+
 @dataclass
 class Frame:
     number: str
