@@ -293,12 +293,17 @@ def has_ai_today(db, project_id, *, today: date | None = None) -> bool:
                       (project_id, day)).fetchone() is not None
 
 
-def store_ai(db, project_id, items, *, model='', today: date | None = None):
+def store_ai(db, project_id, items, *, model='', today: date | None = None) -> bool:
+    """Cache the day's advice. False when the project was deleted while the model
+    was answering (owner 1.1.1-rc2 run: FOREIGN KEY failure after «Удали этот проект»)."""
     day = (today or date.today()).isoformat()
     _ensure(db)
+    if db.execute('SELECT 1 FROM projects WHERE id=?', (project_id,)).fetchone() is None:
+        return False
     with db:
         db.execute('INSERT OR REPLACE INTO project_advice_cache(project_id,day,items,model) VALUES(?,?,?,?)',
                    (project_id, day, json.dumps([asdict(a) for a in items], ensure_ascii=False), model))
+    return True
 
 
 def ask_model(snap: dict, *, model, timeout=180, report=None) -> list[Advice]:

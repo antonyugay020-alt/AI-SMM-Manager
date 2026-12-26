@@ -99,8 +99,9 @@ class AssistantController:
         selected = dialog.selected_tasks()
         if not executes:
             saved = False
-            if choice == RUN and selected:
+            if choice in (RUN, SAVE) and selected:
                 # «Сохранить отмеченное» on a plain answer: the tasks were dropped before 1.1.1.
+                # SAVE counts too (owner 1.1.1-rc2 run: the voice step chose «save» and lost the task).
                 add_tasks(studio.db, project_id, selected, source_turn=turn_id)
                 self.sync_tasks_document(project_id)
                 saved = True
@@ -118,6 +119,8 @@ class AssistantController:
                 studio.append_chat('Система', f'Сохранено в «Задачи»: {len(selected)}.')
             if saved_rules:
                 studio.append_chat('Система', 'Сохранено в правилах проекта: ' + '; '.join(saved_rules))
+            # The answer that follows was written before the save: it must not deny it.
+            studio._card_saved_turn = turn_id if (saved or saved_rules) else None
             return True
         if choice == RUN:
             rest = selected[1:] if selected and tasks and selected[0] == tasks[0] else selected

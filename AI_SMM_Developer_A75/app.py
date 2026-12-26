@@ -4563,7 +4563,8 @@ class Studio(QMainWindow):
             self._pending_project_delete=None
             return {'status':'applied','completion_verified':True,'backup':str(receipt.backup),
                     'backup_sha256':receipt.backup_sha256,
-                    'reply':'Удаление выполнено и проверено. Резервная копия: '+str(receipt.backup)}
+                    'reply':('Проект удалён и проверено, что его данных больше нет. ' if scope=='project' else 'Удаление выполнено и проверено. ')
+                             +'Резервная копия: '+str(receipt.backup)}
         except Exception as exc:
             QMessageBox.critical(self,'Ошибка удаления','Операция не завершена: '+str(exc))
             return {'status':'failed','completion_verified':False,
@@ -4738,7 +4739,7 @@ class Studio(QMainWindow):
             if op in ('respond','clarify'):
                 clarification=(canonical_request(plan),json.dumps(a,ensure_ascii=False)) if op=='clarify' else None
                 from reply_honesty import honest_reply
-                reply=honest_reply(a['reply'],op)
+                reply=honest_reply(a['reply'],op,saved=bool(getattr(self,'_card_saved_turn',None)==plan.turn_id))
                 if reply!=a['reply']:
                     self.record_project_diagnostic('reply_claims_action',{'operation':op,'reply':a['reply'][:500]})
                 # User reply, clarification registry and intake completion have
@@ -4782,6 +4783,15 @@ class Studio(QMainWindow):
                     self._record_dialogue_projection(workspace,plan.turn_id,status='blocked',operation_result=result,
                         completion_verified=False)
                     self._fail_dialogue_intake(plan.project_id,plan.turn_id)
+                    return
+                if status=='applied' and a['control_scope']=='project':
+                    # The project, its chat and its workspace are gone (owner 1.1.1-rc2 run: the
+                    # reply and the turn record went to the deleted project and the owner saw only
+                    # «Project has no registered workspace»). Answer in the window and stop here.
+                    self.task_project_id=None
+                    self.task_dialogue_turn_id=None
+                    self.append_chat('AI-менеджер',result.get('reply') or 'Проект удалён.')
+                    self.ai_status.setText('Готов')
                     return
                 self._dialogue_reply(result.get('reply') or 'Результат операции: '+status,complete_turn=(status=='applied'))
                 self.ai_status.setText({'applied':'Готов','cancelled':'Операция отменена','failed':'Ошибка операции'}[status])

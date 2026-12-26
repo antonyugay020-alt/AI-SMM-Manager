@@ -69,7 +69,7 @@ class AddToTasks(unittest.TestCase):
         src = Path(ac.__file__).read_text(encoding='utf-8')
         block = src[src.index('        if not executes:'):src.index('        if choice == RUN:\n            rest')]
         self.assertIn('add_tasks(', block)
-        self.assertIn('choice == RUN and selected', block)
+        self.assertIn('choice in (RUN, SAVE) and selected', block)
 
 
 class VoiceSpeed(unittest.TestCase):
@@ -294,3 +294,55 @@ class SelfTestDocumentButtons(unittest.TestCase):
         for needle in ('create_manager_document()', 'save_manager_document()', 'rename_manager_document()',
                        'move_manager_document()', 'delete_manager_document()', 'backup_and_delete(pid'):
             self.assertIn(needle, body)
+
+
+class Rc3OwnerRunFixes(unittest.TestCase):
+    """Owner 1.1.1-rc2 self-test, 26.12.2026."""
+
+    def test_save_choice_on_plain_answer_keeps_the_task(self):
+        # Voice step: «Добав в задачи, снятился про витамины…» → card choice «save» → «Задача не сохранена».
+        import assistant_ui
+        go_on, settled, titles = AddTaskWithoutCard.run_gate(
+            AddTaskWithoutCard(), 'Добав в задачи, снятился про витамины зимой без медицинских обещаний.',
+            assistant_ui.SAVE)
+        self.assertFalse(go_on)
+        self.assertEqual(titles, ['Снятился про витамины зимой без медицинских обещаний'])
+        self.assertEqual(settled[0][1], 'saved_to_tasks')
+
+    def test_advice_for_a_deleted_project_is_not_stored(self):
+        import sqlite3
+        import project_advisor as pa
+        db = sqlite3.connect(':memory:')
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT)')
+        db.execute("INSERT INTO projects VALUES('p','P')")
+        self.assertTrue(pa.store_ai(db, 'p', []))
+        self.assertFalse(pa.store_ai(db, 'gone', []))       # was sqlite3.IntegrityError in a Qt slot
+
+    def test_saved_rule_answer_drops_the_denial(self):
+        import reply_honesty as rh
+        text = ('Запомнил правило: не использовать слово «дёшево». В настройки проекта правило автоматически '
+                'не сохраняется, но в рамках нашего диалога я его учту. Могу проверить готовые документы.')
+        out = rh.honest_reply(text, 'respond', saved=True)
+        self.assertNotIn('не сохраняется', out)
+        self.assertIn('Запомнил правило', out)
+        self.assertNotIn(rh.NOTE, rh.honest_reply('Задача добавлена.', 'respond', saved=True))
+        self.assertIn('studio._card_saved_turn = turn_id', (A75 / 'assistant_controller.py').read_text(encoding='utf-8'))
+        self.assertIn("_card_saved_turn',None)==plan.turn_id", method('_apply_dialogue_finished'))
+
+    def test_deleted_project_is_answered_in_the_window(self):
+        body = method('_apply_dialogue_finished')
+        block = body[body.index("elif op=='project_control':"):body.index("elif op=='research':")]
+        deleted = block[block.index("if status=='applied' and a['control_scope']=='project':"):]
+        deleted = deleted[:deleted.index('return') + 6]
+        self.assertIn("self.append_chat('AI-менеджер'", deleted)
+        self.assertNotIn('_dialogue_reply', deleted)
+        self.assertNotIn('_record_dialogue_projection', deleted)
+        self.assertIn('Проект удалён', method('execute_project_control'))
+
+    def test_self_test_session_ends_after_a_clean_close(self):
+        import owner_self_test as st
+        src = Path(st.__file__).read_text(encoding='utf-8')
+        self.assertIn('self.clean_exit = closed and not left', src)
+        run = src[src.index('def run_session(args):'):src.index('STATUS_RU')]
+        self.assertLess(run.index('session.save_state()'), run.index('os._exit(0)'))
