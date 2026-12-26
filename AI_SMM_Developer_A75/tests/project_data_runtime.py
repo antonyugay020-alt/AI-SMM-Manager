@@ -33,6 +33,11 @@ class ProjectDataRuntime:
         if row is None:
             raise ValueError('Unknown project identity')
 
+    def project_exists(self, project_id) -> bool:
+        """The project still exists (it may have been deleted outside the window)."""
+        return isinstance(project_id,str) and bool(project_id) and \
+            self.db.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone() is not None
+
     def project_name(self, project_id):
         self._require(project_id)
         return self.db.execute('SELECT name FROM projects WHERE id=?', (project_id,)).fetchone()[0]

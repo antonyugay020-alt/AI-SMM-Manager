@@ -79,8 +79,10 @@ STEPS = (
     ('photo_color', '5', 'Фото: цвет по эталону'),
     ('photo_remove', '5', 'Фото: удаление объекта (LaMa)'),
     ('photo_kie', '5', 'Фото: ИИ-правка через Kie'),
+    ('photo_manual', '5', 'Фото: ручная правка (кадр 4:5, свет, надпись)'),
     ('video', '5', 'Видео из чата: 9:16, обрезка, субтитры'),
     ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
+    ('video_editor', '5', 'Видеоредактор: шкала, разрез, надпись, экспорт 1080p'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
     ('document_buttons', 'все', 'Кнопки документов: создать, сохранить правку, переименовать, в раздел, удалить'),
@@ -676,9 +678,11 @@ class Session:
         s.step('photo_color', s.photo_color, needs=('project',))
         s.step('photo_remove', s.photo_remove, needs=('project',))
         s.step('photo_kie', s.photo_kie, needs=('project',))
+        s.step('photo_manual', s.photo_manual, needs=('project',))
         s.step('voice', s.voice, needs=('project',))
         s.step('video', s.video, needs=('project',))
         s.step('video_kie', s.video_kie, needs=('project',))
+        s.step('video_editor', s.video_editor, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('chat_actions', s.chat_actions, needs=('project',))
         s.step('document_buttons', s.document_buttons, needs=('project',))
@@ -848,6 +852,83 @@ class Session:
         dialog = open_tools(s.studio, models_dir=s.home / 'models', tab=tab, prompt=prompt)
         s.pump(10)
         return dialog
+
+    def photo_manual(self, shots):
+        """1.2: manual tab — 4:5 frame, light, a caption; one new version, the source untouched."""
+        from PIL import Image
+        s = self
+        before = s.results_count()
+        source = s.media['photo'].read_bytes()
+        d = s.open_photo_tools('manual')
+        tab = d.manual
+        tab.aspect.setCurrentText('4:5 (лента)')
+        tab.sliders['exposure'].setValue(20)
+        tab.sliders['vignette'].setValue(40)
+        tab.add_text('Доставка за 2 часа')
+        s.pump(10)
+        shots.append(s.shot('photo_manual', d))
+        d.save_version()
+        s.pump(10)
+        d.reject()
+        s.pump()
+        require(s.results_count() > before, 'версия с ручной правкой не сохранилась')
+        path = Path(s.db.execute("SELECT path FROM project_files WHERE project_id=? AND kind='result' "
+                                 "ORDER BY rowid DESC LIMIT 1", (s.state['pid'],)).fetchone()[0])
+        with Image.open(path) as im:
+            size = im.size
+        ratio = round(size[0] / size[1], 2)
+        require(abs(ratio - 0.8) < 0.02, f'кадр не 4:5: {size}')
+        require(s.media['photo'].read_bytes() == source, 'исходное фото изменилось')
+        return {'размер': f'{size[0]}×{size[1]}', 'пропорции': ratio, 'файл': path.name}
+
+    def video_editor(self, shots):
+        """1.2: the montage editor with real FFmpeg on this PC (NVENC when the card has it)."""
+        from video_tools import has_nvenc
+        s = self
+        pid = s.state['pid']
+        first = make_video(s.run_dir / 'media', s.speech, name='монтаж 1.mp4')
+        second = make_video(s.run_dir / 'media', None, name='монтаж 2.mp4')
+        if first is None or second is None:
+            return {'_status': 'skip', '_note': 'FFmpeg не найден'}
+        s.studio.show_section('content')
+        s.studio.media_mode.setCurrentIndex(1)
+        s.pump(10)
+        ed = s.studio.video_editor
+        ed.set_project(pid, s.studio.core.workspace(pid))
+        ed.project.clips.clear()
+        ed.add_files([str(first), str(second)])
+        ed.timeline.set_playhead(min(1.0, ed.project.clips[0].duration / 2))
+        ed.split_at(ed.timeline.playhead)
+        ed.project.clips[1].transition = 'fade'
+        ed.add_text(text='Доставка за 2 часа')
+        s.pump(10)
+        shots.append(s.shot('video_editor'))
+        expected = ed.project.duration()
+        started = time.time()
+        job = ed.export()
+        require(job is not None, 'экспорт не запустился')
+        s.wait(lambda: ed.job is None, VIDEO_TIMEOUT)
+        seconds = round(time.time() - started, 1)
+        out = getattr(ed, 'last_export', None)
+        require(out is not None and Path(out).is_file(), 'ролик не собран: ' + ed.message.text())
+        meta = {}
+        probe = shutil.which('ffprobe')
+        if probe:
+            res = subprocess.run([probe, '-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration',
+                                  '-of', 'json', str(out)], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace', timeout=60)
+            meta = json.loads(res.stdout or '{}')
+        video = next((x for x in meta.get('streams', []) if x.get('codec_type') == 'video'), {})
+        duration = float(meta.get('format', {}).get('duration') or 0)
+        details = {'секунд сборки': seconds, 'размер': f"{video.get('width')}×{video.get('height')}",
+                   'длительность': round(duration, 2), 'ожидалось': round(expected, 2),
+                   'видеокарта (NVENC)': 'есть' if has_nvenc() else 'нет, обычное кодирование',
+                   'клипов на шкале': len(ed.project.clips),
+                   'в результатах проекта': str(Path(out).resolve()) in [str(Path(p).resolve())
+                                                                       for p in s.studio.result_versions]}
+        require((video.get('width'), video.get('height')) == (1080, 1920), 'размер не 1080×1920')
+        require(abs(duration - expected) < 0.5, f'длительность {duration:.2f} вместо {expected:.2f}')
+        return details
 
     def wait_job(self, dialog, timeout):
         s = self
@@ -1448,6 +1529,9 @@ class Session:
                     result['title'] = cand['title']
                     box['results'].append(result)
                     cb.unload(model)
+                    # Each model is written at once: a cut run still keeps what was measured.
+                    (s.run_dir / 'chat_models.json').write_text(json.dumps(box['results'], ensure_ascii=False,
+                                                                           indent=2), encoding='utf-8')
             finally:
                 box['done'] = True
         thread = threading.Thread(target=work, daemon=True, name='chat-benchmark')
@@ -1476,6 +1560,14 @@ class Session:
                    'промахи': {k: v[:8] for k, v in misses.items()}}
         require(best, 'ни одна модель не прошла замер: ' + '; '.join(lines)[:400])
         return details
+
+
+def session_plan(args):
+    """(session, time limit in seconds). The chat model comparison runs at the end of session 2
+    (owner run 1.2-rc1: it was cut at one hour), so that session gets its time."""
+    if args.chat_models_only:
+        return ((1, 7 * 3600),)
+    return ((1, 3 * 3600), (2, (7 if args.chat_models else 1) * 3600))
 
 
 def run_session(args):
@@ -1709,8 +1801,7 @@ def orchestrate(args) -> int:
     cd.install_console_guard(diag, who='автотест')
     beat = cd.Heartbeat(run_dir / 'heartbeat_parent.json', who='автотест').start()
     exits = []
-    sessions = ((1, 7 * 3600),) if args.chat_models_only else (
-        (1, (9 if args.chat_models else 3) * 3600), (2, 3600))
+    sessions = session_plan(args)
     for session, timeout in sessions:
         print(f'\n--- Сессия {session} {"(основная)" if session == 1 else "(перезапуск)"} ---', flush=True)
         beat.step = f'сессия {session}'

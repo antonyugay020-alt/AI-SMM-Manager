@@ -270,6 +270,28 @@ class ProjectLauncher:
         """The launch card already confirmed this turn: no second task card."""
         return self.active and turn_id is not None and turn_id == self.turn_id
 
+    def pin_plan(self, plan):
+        """A launch step always makes exactly its own document.
+
+        The step text is written by the program, so its result is known in advance. The local
+        chat model sometimes read «стратегия на 3 месяца» as a whole bundle with a 36-post
+        calendar (owner run 1.2-rc1), which then ran out of time. The step pins the action.
+        """
+        if not self.owns(getattr(plan, 'turn_id', None)) or not 0 <= self.index < len(self.steps):
+            return plan
+        action = dict(plan.action)
+        kind = self.steps[self.index].kind
+        if action.get('operation') == 'create_text' and action.get('artifact_kind') == kind:
+            return plan
+        if action.get('operation') not in ('create_text', 'create_bundle', 'respond', 'clarify'):
+            return plan
+        import dataclasses
+        change = {'field': 'operation', 'from': [action.get('operation'), action.get('artifact_kind')],
+                  'to': ['create_text', kind], 'basis': 'project_launch_step'}
+        action.update(operation='create_text', artifact_kind=kind, schedule=None, requested_media=False,
+                      target_ids=[], source_id='current', control_scope='none')
+        return dataclasses.replace(plan, action=action, normalizations=tuple(plan.normalizations) + (change,))
+
     # --- entry points ---
     def intercept(self, message) -> bool:
         """send_message hook: True when the message was a launch command handled here."""
