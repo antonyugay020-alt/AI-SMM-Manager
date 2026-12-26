@@ -14,6 +14,8 @@ import json
 import re
 import shutil
 import tempfile
+import threading
+import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -184,6 +186,10 @@ def speakable_text(text: str, limit: int = SPOKEN_LIMIT) -> str:
 # Speech recognition
 # --------------------------------------------------------------------------
 
+CPU_SLOW_MODELS = ('medium', 'large-v3', 'large-v3-turbo', 'large-v2')
+CPU_MODEL = 'small'
+
+
 class Transcriber:
     """faster-whisper wrapper that follows the hardware profile (Q27)."""
 
@@ -195,8 +201,13 @@ class Transcriber:
         self.device = None
         self._factory = factory
         self._model = None
+        self._lock = threading.Lock()   # warm-up and the first phrase may load at once
+        self.last_seconds = None
         if not callable(profile):
             self._resolve()
+
+    def where(self) -> str:
+        return 'видеокарта' if self.device == 'cuda' else 'процессор'
 
     def _resolve(self):
         if self.model_name is None:
@@ -227,27 +238,36 @@ class Transcriber:
         return factory(self.model_name, device=device, compute_type=compute)
 
     def load(self):
-        if self._model is None:
-            self._resolve()
-            try:
-                self._model = self._create(self.device)
-            except VoiceUnavailable:
-                raise
-            except Exception:
-                if self.device == 'cpu':
+        with self._lock:
+            if self._model is None:
+                self._resolve()
+                try:
+                    self._model = self._create(self.device)
+                except VoiceUnavailable:
                     raise
-                # No CUDA runtime for CTranslate2: recognition still works on CPU.
-                self.device = 'cpu'
-                self._model = self._create('cpu')
-        return self._model
+                except Exception:
+                    if self.device == 'cpu':
+                        raise
+                    # No CUDA runtime or not enough free video memory: recognition still works on CPU.
+                    self._to_cpu()
+                    self._model = self._create('cpu')
+            return self._model
+
+    def _to_cpu(self):
+        # On the processor «medium» needs 15+ s for a phrase (owner 1.1 run): use the
+        # faster «small» there; the graphics card keeps the profile's model.
+        self.device = 'cpu'
+        if self.model_name in CPU_SLOW_MODELS:
+            self.model_name = CPU_MODEL
 
     def transcribe(self, audio) -> str:
         np = _numpy()
         audio = np.asarray(audio, dtype='float32').reshape(-1)
         if audio.size < SAMPLE_RATE // 4:
             return ''
+        started = time.monotonic()
         try:
-            return self._run(self.load(), audio)
+            text = self._run(self.load(), audio)
         except VoiceUnavailable:
             raise
         except Exception:
@@ -256,9 +276,12 @@ class Transcriber:
             # The CUDA runtime can be missing only at use time (for example
             # cublas64_12.dll on Windows): segments are decoded lazily, so the
             # model loads fine and fails on the first encode. Retry on CPU.
-            self.device = 'cpu'
-            self._model = self._create('cpu')
-            return self._run(self._model, audio)
+            with self._lock:
+                self._to_cpu()
+                self._model = self._create('cpu')
+            text = self._run(self._model, audio)
+        self.last_seconds = round(time.monotonic() - started, 1)
+        return text
 
     @staticmethod
     def _run(model, audio) -> str:

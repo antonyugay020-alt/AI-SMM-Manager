@@ -61,7 +61,7 @@ class AssistantController:
         if launcher is not None and launcher.owns(plan.turn_id):
             return True  # шаг «Запуска проекта» уже подтверждён карточкой комплекта
         op = plan.action['operation']
-        if card is None or op in NO_CARD or not card_needs_confirmation(card, op):
+        if card is None or op in NO_CARD or not card_needs_confirmation(card, op, plan.utterance):
             return True
         if card.get('error') and not card.get('tasks') and not card.get('requirements') and op not in EXECUTING:
             return True
@@ -86,6 +86,11 @@ class AssistantController:
             if choice in (RUN, SAVE) else []
         selected = dialog.selected_tasks()
         if not executes:
+            if choice == RUN and selected:
+                # «Сохранить отмеченное» on a plain answer: the tasks were dropped before 1.1.1.
+                add_tasks(studio.db, project_id, selected, source_turn=turn_id)
+                self.sync_tasks_document(project_id)
+                studio.append_chat('Система', f'Сохранено в «Задачи»: {len(selected)}.')
             if saved_rules:
                 studio.append_chat('Система', 'Сохранено в правилах проекта: ' + '; '.join(saved_rules))
             return True

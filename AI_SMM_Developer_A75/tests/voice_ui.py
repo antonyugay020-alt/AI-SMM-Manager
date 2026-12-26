@@ -126,6 +126,7 @@ class VoiceController(QObject):
     notice = Signal(str)
     state_changed = Signal(str)
     conversation_changed = Signal(bool)
+    measured = Signal(dict)
 
     def __init__(self, parent=None, *, voices_dir: Path, profile: dict | None = None,
                  transcriber=None, synthesizer=None, player=None, stream_factory=None):
@@ -241,6 +242,12 @@ class VoiceController(QObject):
         self._run(self.transcriber.transcribe, audio,
                   done=self._recognized, failed=self._recognition_failed)
 
+    def warm_up(self):
+        """Load the speech model in the background so the first phrase is not slow."""
+        if getattr(self.transcriber, 'loaded', True) or not hasattr(self.transcriber, 'load'):
+            return None
+        return self._run(self.transcriber.load, failed=lambda _msg: None)
+
     def _recognition_failed(self, message):
         self.notice.emit('Не удалось распознать речь: ' + message)
         if self.conversation:
@@ -248,6 +255,12 @@ class VoiceController(QObject):
 
     def _recognized(self, text):
         text = str(text or '').strip()
+        seconds = getattr(self.transcriber, 'last_seconds', None)
+        where = self.transcriber.where() if hasattr(self.transcriber, 'where') else ''
+        if seconds is not None:
+            self.measured.emit({'seconds': seconds, 'device': getattr(self.transcriber, 'device', None),
+                                'model': getattr(self.transcriber, 'model_name', None), 'chars': len(text)})
+            self.notice.emit(f'Распознано за {seconds:.1f} с ({where})')
         if not text:
             self.notice.emit('Речь не распознана, повторите, пожалуйста')
             if self.conversation:
@@ -430,6 +443,12 @@ def attach_voice(studio, mic_button, talk_button, *, voices_dir: Path):
 
     controller = VoiceController(studio, voices_dir=voices_dir, profile=_hardware_profile)
     state = {'fallback': False}
+    record = getattr(studio, 'record_project_diagnostic', None)
+    if callable(record):
+        controller.measured.connect(lambda info: record('voice_recognized', info))
+    if recognition_installed():
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(5000, controller.warm_up)
 
     def press():
         if not recognition_installed():
