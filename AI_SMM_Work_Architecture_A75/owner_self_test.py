@@ -959,7 +959,7 @@ class Session:
         if probe and out.exists():
             res = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                                   'stream=width,height:format=duration', '-of', 'json', str(out)],
-                                 capture_output=True, text=True, timeout=60)
+                                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             meta = json.loads(res.stdout or '{}')
             stream = (meta.get('streams') or [{}])[0]
             width, height = stream.get('width'), stream.get('height')

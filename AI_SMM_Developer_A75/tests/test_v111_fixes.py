@@ -346,3 +346,22 @@ class Rc3OwnerRunFixes(unittest.TestCase):
         self.assertIn('self.clean_exit = closed and not left', src)
         run = src[src.index('def run_session(args):'):src.index('STATUS_RU')]
         self.assertLess(run.index('session.save_state()'), run.index('os._exit(0)'))
+
+
+class SubprocessOutputEncoding(unittest.TestCase):
+    """Owner 1.1.1-rc3 run: FFmpeg output read as cp1251 raised UnicodeDecodeError in subprocess reader threads."""
+
+    def test_every_text_mode_process_call_names_its_encoding(self):
+        bad = []
+        for path in sorted(A75.glob('*.py')):
+            if path.name.startswith('test_'):
+                continue
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                kws = {k.arg: k.value for k in node.keywords if k.arg}
+                flag = kws.get('text', kws.get('universal_newlines'))
+                if isinstance(flag, ast.Constant) and flag.value is True and 'encoding' not in kws:
+                    bad.append(f'{path.name}:{node.lineno}')
+        self.assertEqual(bad, [])

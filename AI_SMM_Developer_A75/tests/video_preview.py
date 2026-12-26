@@ -40,7 +40,7 @@ def info(path) -> dict:
     try:
         out = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                               'stream=width,height:format=duration', '-of', 'json', str(path)],
-                             capture_output=True, text=True, timeout=20, creationflags=_NO_WINDOW)
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20, creationflags=_NO_WINDOW)
         data = json.loads(out.stdout or '{}')
     except (OSError, subprocess.SubprocessError, ValueError):
         return {}

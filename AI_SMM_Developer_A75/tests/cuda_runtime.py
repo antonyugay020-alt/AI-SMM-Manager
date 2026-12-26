@@ -68,7 +68,7 @@ def has_nvidia(which=shutil.which, run=subprocess.run) -> bool:
     if not smi:
         return False
     try:
-        proc = run([smi, '-L'], capture_output=True, text=True, timeout=20)
+        proc = run([smi, '-L'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20)
     except (OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0 and 'GPU' in (proc.stdout or '')
