@@ -111,7 +111,8 @@ def configured_cloud_models(env=None):
             # Runtime access and model selection must use the same explicit,
             # process-local credential source; do not export the key to child processes.
             from cloud_credentials import get_openai_key
-            available_key = get_openai_key()
+            from direct_fallback import allowed
+            available_key = get_openai_key() if allowed() else ''
         else:
             available_key = str(env.get(_KEYS[provider], '') or '').strip()
         if not available_key:
@@ -351,7 +352,8 @@ def _kie_outage_fallback(provider, route, exc, environ):
     if not is_provider_outage(exc):
         return None
     from claude_route import _key
-    direct = _key('anthropic', environ)
+    from direct_fallback import allowed
+    direct = _key('anthropic', environ) if allowed(environ) else ''
     if direct:
         from diagnostic_report import record_model_event
         record_model_event('cloud_route_fallback', provider='anthropic', status=exc.status_code)
@@ -429,6 +431,14 @@ def call_text(model, messages, *, timeout=180, temperature=0.2, response_format=
                       outage_pauses=outage_pauses)
 
 
+def get_api_key_safe(provider, environ=None):
+    try:
+        from cloud_credentials import get_api_key
+        return get_api_key(provider, environ=environ)
+    except Exception:
+        return ''
+
+
 def _call_text(model, messages, *, timeout=180, temperature=0.2, response_format=None,
                environ=None, outage_pauses=None):
     parsed = parse_cloud_model(model)
@@ -440,15 +450,20 @@ def _call_text(model, messages, *, timeout=180, temperature=0.2, response_format
     route = 'direct'
     if provider == 'openai':
         # rc16: no text request reaches OpenAI unless it is switched on explicitly.
+        from direct_fallback import NOT_ALLOWED_HINT, allowed
         if str(env.get('AI_SMM_ENABLE_OPENAI_API', '')).strip() != '1':
             raise RuntimeError('Обращения к OpenAI выключены (AI_SMM_ENABLE_OPENAI_API); облачный запрос не отправлен')
+        if not allowed(environ):
+            raise RuntimeError('OpenAI: облачный запрос не отправлен. ' + NOT_ALLOWED_HINT)
         from cloud_credentials import get_openai_key
         api_key = get_openai_key(environ=environ)
     elif provider == 'anthropic':
         from claude_route import claude_credentials
         route, api_key = claude_credentials(environ)
         if not api_key:
-            raise RuntimeError('Не задан ключ Claude (ключ Kie или ANTHROPIC_API_KEY); облачный запрос не отправлен')
+            from direct_fallback import NOT_ALLOWED_HINT
+            raise RuntimeError('Нет ключа Kie для Claude; облачный запрос не отправлен'
+                               + ('. ' + NOT_ALLOWED_HINT if get_api_key_safe('anthropic', environ) else ''))
     elif provider in ('kie', 'deepinfra'):
         from cloud_credentials import get_api_key
         api_key = get_api_key(provider, environ=environ)

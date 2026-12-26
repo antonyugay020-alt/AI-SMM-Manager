@@ -26,7 +26,7 @@ def current_mode(db, project_id, environ=None) -> AiMode:
     route = claude_route(environ)
     if route is None:
         return AiMode('no_key', '💻 Локально (нет ключа)',
-                      'Ключ Kie или Claude не сохранён: тексты пишет локальная модель. '
+                      'Ключ Kie не сохранён (прямой Claude — только как разрешённый резерв): тексты пишет локальная модель. '
                       'Нажмите, чтобы добавить ключ.')
     via = ' (Kie)' if route == 'kie' else ''
     if not project_id:

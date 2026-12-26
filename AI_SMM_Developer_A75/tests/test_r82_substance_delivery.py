@@ -21,6 +21,18 @@ from task_artifacts import (original_document_request,revision_seed,store_pendin
 from stage57_core import receipt
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class SubstanceContractTests(unittest.TestCase):
     def contract(self):
         return SubstanceReviewContract.create('Explain a cause.',{'text':'A defined cause explains the effect.'},

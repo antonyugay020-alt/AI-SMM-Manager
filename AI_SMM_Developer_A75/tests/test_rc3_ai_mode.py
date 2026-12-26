@@ -17,6 +17,18 @@ KEY = {'ANTHROPIC_API_KEY': 'k'}
 REQUEST = 'Сделай SMM-стратегию проекта на 3 месяца: цели и KPI, аудитории, рубрики, форматы и частоту.'
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 def long_strategy():
     parts = ['# SMM-стратегия']
     for i in range(1, 9):

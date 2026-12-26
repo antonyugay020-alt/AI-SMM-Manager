@@ -4,7 +4,6 @@ import hashlib, json, os, shutil, sqlite3, subprocess, sys, urllib.request, urll
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
-from cloud_credentials import get_openai_key, set_openai_key, clear_openai_key
 from PySide6.QtCore import Qt, QThread, Signal, QMimeData, QUrl, QTimer, QSize
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QColor, QDrag, QBrush, QFont, QTextDocument, QIcon
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFormLayout,
@@ -775,56 +774,20 @@ class ModernLocalWorker(QThread):
         except Exception as exc:self.failed.emit(str(exc))
 
 class CloudEditWorker(QThread):
+    """Cloud photo edit through Kie.ai (version 1.1.1: the OpenAI route was removed)."""
     done=Signal(str)
     failed=Signal(str)
-    def __init__(self, source, reference, output, instruction, api_key, *, use_reference=None):
+    def __init__(self, source, reference, output, instruction, approved_usd, *, use_reference=None):
         super().__init__()
-        self.source,self.reference,self.output,self.instruction,self.api_key=source,(reference if (mentions_reference(instruction) if use_reference is None else use_reference) else None),output,instruction,api_key
+        self.source,self.output,self.instruction,self.approved_usd=source,output,instruction,approved_usd
+        self.reference=reference if (mentions_reference(instruction) if use_reference is None else use_reference) else None
     def run(self):
         try:
-            boundary='AISMM'+uuid4().hex
-            chunks=[]
-            def field(name, value):
-                chunks.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n').encode())
-            def image_field(path):
-                with Image.open(path) as im:
-                    im=ImageOps.exif_transpose(im)
-                    if max(im.size)>2048: im.thumbnail((2048,2048))
-                    buf=io.BytesIO()
-                    if 'A' in im.getbands() or 'transparency' in im.info:
-                        im.convert('RGBA').save(buf,'PNG',optimize=True)
-                        ext,mime='png','image/png'
-                    else:
-                        im.convert('RGB').save(buf,'JPEG',quality=92,optimize=True,subsampling=0)
-                        ext,mime='jpg','image/jpeg'
-                chunks.append((f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; filename="source.{ext}"\r\nContent-Type: {mime}\r\n\r\n').encode()+buf.getvalue()+b'\r\n')
-            field('model','gpt-image-1')
-            field('prompt',self.instruction)
-            field('size','auto')
-            image_field(self.source)
-            if self.reference: image_field(self.reference)
-            chunks.append(f'--{boundary}--\r\n'.encode())
-            req=urllib.request.Request('https://api.openai.com/v1/images/edits',data=b''.join(chunks),
-                headers={'Authorization':'Bearer '+self.api_key,'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
-            try:
-                with urllib.request.urlopen(req,timeout=300) as response: result=json.load(response)
-            except urllib.error.HTTPError as exc:
-                raise RuntimeError(f'OpenAI API HTTP {exc.code}; содержимое ответа сервера скрыто') from None
-            images=result.get('data',[])
-            if not images: raise RuntimeError('API не вернул изображение.')
-            if 'b64_json' not in images[0]: raise RuntimeError('API вернул неожиданный формат ответа.')
-            raw=base64.b64decode(images[0]['b64_json'],validate=True)
+            import photo_tools as pt
             self.output.parent.mkdir(parents=True,exist_ok=True)
-            staging=self.output.with_name('.'+self.output.stem+'_'+uuid4().hex+'.png')
-            try:
-                with Image.open(io.BytesIO(raw)) as im:
-                    im.load()
-                    im.save(staging,'PNG')
-                with Image.open(staging) as check:
-                    check.verify()
-                os.replace(staging,self.output)
-            finally:
-                staging.unlink(missing_ok=True)
+            pt.kie_edit(self.source,self.instruction,self.output,approved_usd=self.approved_usd,reference=self.reference)
+            with Image.open(self.output) as check:
+                check.verify()
             self.done.emit(str(self.output))
         except Exception as exc:self.failed.emit(str(exc))
 
@@ -1248,11 +1211,25 @@ class Preview(QWidget):
             self.image.setText('Нет изображения')
             return
         pix = QPixmap(str(self.path))
+        label = ''
+        if pix.isNull():
+            import video_preview as vp
+            if vp.is_video(self.path):
+                cached = getattr(self, '_video_frame', None)
+                if not cached or cached[0] != str(self.path):
+                    shot = vp.frame(self.path)
+                    cached = (str(self.path), str(shot) if shot else '', vp.caption(self.path))
+                    self._video_frame = cached
+                if cached[1]:
+                    pix = QPixmap(cached[1])
+                label = cached[2]
         if pix.isNull():
             self.image.setPixmap(QPixmap())
-            self.image.setText('Предпросмотр недоступен\n(видео/аудио или неподдерживаемый формат)')
+            self.image.setText((label + '\n' if label else '') + ('Кадр не показан: нужен FFmpeg. Файл подключён и будет обработан.'
+                               if label else 'Предпросмотр недоступен для этого формата.\nФайл подключён.'))
         else:
             self.image.setPixmap(pix.scaled(self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.filename.setText((Path(self.path).name + ('  ' + label if label else '')) if self.path else '—')
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.refresh()
@@ -3571,11 +3548,8 @@ class Studio(QMainWindow):
         layout.addWidget(QLabel('AI-агент использует доступные инструменты. Облачные операции — только с разрешения.'))
         layout.addWidget(QLabel('Состояние: '+', '.join(k+': '+('доступно' if v else 'не подключено') for k,v in available_tools().items())))
         layout.addWidget(QLabel('Режим генерации:'))
-        selector=QComboBox();selector.addItems(['Локально: Qwen Image Edit 2509 (тяжёлая модель)','OpenAI API (с подтверждением каждой отправки)','Hugging Face Space (публичный Gradio API)'])
+        selector=QComboBox();selector.addItems(['Локально: Qwen Image Edit 2509 (тяжёлая модель)','Облако: Kie.ai (цена показывается перед отправкой)','Hugging Face Space (публичный Gradio API)'])
         selector.setCurrentIndex(getattr(self,'engine_mode',0));layout.addWidget(selector)
-        layout.addWidget(QLabel('OpenAI API-ключ (только в памяти до закрытия программы):'))
-        key=QLineEdit();key.setEchoMode(QLineEdit.Password)
-        key.setPlaceholderText('sk-…');layout.addWidget(key)
         layout.addWidget(QLabel('Hugging Face Space ID (например owner/space):'))
         space=QLineEdit(getattr(self,'hf_space_id',''));space.setPlaceholderText('owner/space');layout.addWidget(space)
         layout.addWidget(QLabel('Gradio API endpoint (например /edit):'))
@@ -3593,22 +3567,17 @@ class Studio(QMainWindow):
         pull=QPushButton('Установить gemma3:4b через Ollama (после согласия)')
         pull.clicked.connect(lambda:self.install_vision_model())
         layout.addWidget(pull)
-        layout.addWidget(QLabel('Облачная генерация тарифицируется отдельно от ChatGPT Plus.\n'
-            'Стоимость зависит от модели, размера и текущих тарифов провайдера.\n'
-            'Перед отправкой потребуется отдельное подтверждение.'))
+        layout.addWidget(QLabel('Облачная правка фото идёт через Kie.ai по ключу из «Ключи API».\n'
+            'Перед каждой отправкой программа показывает примерную цену и спрашивает разрешение.'))
         save=QPushButton('Сохранить настройки на текущий сеанс')
         def apply():
             self.engine_mode=selector.currentIndex()
-            if key.text().strip():set_openai_key(key.text().strip())
             self.hf_space_id=space.text().strip()
             self.hf_api_name=endpoint.text().strip()
             dialog.accept()
             self.append_chat('Система','Режим обработки: '+selector.currentText())
         save.clicked.connect(apply);layout.addWidget(save)
-        clear_key=QPushButton('Очистить сеансовый ключ OpenAI сейчас')
-        clear_key.clicked.connect(lambda:(clear_openai_key(),key.clear()))
-        layout.addWidget(clear_key)
-        keys_button=QPushButton('Ключи API (Claude, Kie, OpenAI) и расходы…')
+        keys_button=QPushButton('Ключи API (Claude, Kie, DeepInfra) и расходы…')
         keys_button.clicked.connect(self.show_api_keys)
         layout.addWidget(keys_button)
         dialog.exec()
@@ -3813,15 +3782,18 @@ class Studio(QMainWindow):
         if not prompt:
             self.append_chat('Система','Введите команду для всех выбранных фотографий.');return
         mode=getattr(self,'engine_mode',0)
-        if mode==1 and not get_openai_key():
-            self.append_chat('Система','Для облачной обработки сначала укажите API-ключ.');return
+        if mode==1:
+            from cloud_credentials import get_api_key
+            if not get_api_key('kie'):
+                self.append_chat('Система','Для облачной обработки нужен ключ Kie.ai: «AI-движки» → «Ключи API».');return
         if mode==2:
             self.append_chat('Система','Пакетная обработка через HF Space пока не поддерживается. Используйте одиночное редактирование.')
             return
         if mode==1:
             answer=QMessageBox.question(self,'Подтверждение пакетной облачной обработки',
-                f'Отправить {len(paths)} изображений в OpenAI API? Каждая обработка оплачивается отдельно. '
-                'Точная суммарная стоимость неизвестна. Продолжить?',
+                f'Отправить {len(paths)} изображений в Kie.ai? Каждая правка оплачивается отдельно'
+                +(lambda p:(f', примерно ${p:.2f} за фото, всего около ${p*len(paths):.2f}' if p is not None else ' по тарифу Kie'))(__import__('photo_tools').kie_edit_price())
+                +'. Продолжить?',
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
         else:
             answer=QMessageBox.question(self,'Пакетная локальная обработка',
@@ -4037,25 +4009,31 @@ class Studio(QMainWindow):
         if not self.checked_source():
             self.append_chat('Система', 'Выберите допустимый исходник, отличный от эталона.')
             return
-        if not get_openai_key():
-            self.append_chat('Система','Для облачной генерации откройте «AI-движки» и введите API-ключ OpenAI.')
+        from cloud_credentials import get_api_key
+        if not get_api_key('kie'):
+            self.append_chat('Система','Для облачной правки фото нужен ключ Kie.ai: «AI-движки» → «Ключи API».')
             return
-        if self.cloud_worker is not None:return
+        if self.cloud_worker is not None:
+            self.append_chat('Система','Облачная правка уже идёт. Дождитесь результата.');return
         reference=self.task_reference(prompt,use_reference=use_reference)
-        reply=QMessageBox.Yes if confirmed else QMessageBox.question(self,'Подтверждение платной облачной обработки',
-            'В OpenAI будут отправлены исходная фотография'+(' и эталон' if reference else '')+'.\n'
-            'API может списать плату. Точную стоимость приложение пока не рассчитывает. '
-            'Проверьте действующие тарифы OpenAI перед согласием.\n\nОтправить файлы и выполнить платную операцию?',
+        import photo_tools as pt
+        price=pt.kie_edit_price()
+        shown=f'${price:.2f}' if price is not None else 'по тарифу Kie'
+        reply=QMessageBox.Yes if confirmed else QMessageBox.question(self,'Платная правка фото в Kie.ai',
+            f'Отправить в Kie.ai ({pt.KIE_EDIT_MODEL}) исходную фотографию'+(' и эталон' if reference else '')+'?\n\n'
+            f'Примерная цена: {shown}.\nФото хранится у Kie около 3 дней. Результат сохранится новой версией, оригинал не меняется.',
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
-        if not confirmed and reply!=QMessageBox.Yes:return
+        if not confirmed and reply!=QMessageBox.Yes:
+            self.append_chat('AI-менеджер','Облачная правка отменена, деньги не списаны.');return
+        approved=price if price is not None else 0.0
         output=self.core.workspace(self.current_project)/'processed'/(uuid4().hex+'.png')
         self.append_chat('Система', f'Облачный исходник: {Path(self.source.path).name}. Эталон: '+('отправляется по запросу' if reference else 'не отправляется')+'.')
-        self.cloud_worker=CloudEditWorker(self.source.path,reference,output,prompt,get_openai_key(),use_reference=use_reference)
+        self.cloud_worker=CloudEditWorker(self.source.path,reference,output,prompt,approved,use_reference=use_reference)
         self.cloud_worker.done.connect(lambda path, pid=self.current_project, claim=self.batch_claim:self.cloud_done(path,project_id=pid,batch_claim=claim))
-        self.cloud_worker.failed.connect(lambda err:self.append_chat('Ошибка облачного API',err))
+        self.cloud_worker.failed.connect(lambda err:self.append_chat('AI-менеджер','Облачная правка не выполнена: '+err))
         self.cloud_worker.finished.connect(self.cloud_finished)
-        self.ai_status.setText('Обработка OpenAI API…')
-        self.append_chat('AI-менеджер','Файлы отправляются в OpenAI API после вашего подтверждения. Ожидаем результат.')
+        self.ai_status.setText('Kie.ai обрабатывает фото…')
+        self.append_chat('AI-менеджер','Фото отправлено в Kie.ai. Обычно это до минуты.')
         self.cloud_worker.start()
 
     def cloud_done(self,path,*,project_id=None,batch_claim=None):

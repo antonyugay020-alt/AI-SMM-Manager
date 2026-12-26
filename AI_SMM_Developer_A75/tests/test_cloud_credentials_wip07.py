@@ -23,6 +23,18 @@ from cloud_credentials import (get_openai_key, set_openai_key, clear_openai_key)
 import text_providers
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class CredentialsTests(unittest.TestCase):
     def tearDown(self):
         clear_openai_key()
@@ -88,8 +100,10 @@ class CredentialsTests(unittest.TestCase):
         self.assertEqual(loaded.read_bytes(), (SOURCE/'text_providers.py').read_bytes(),
                          'Cloud transport tests used code different from the application')
         source=(SOURCE/'app.py').read_text(encoding='utf-8')
-        self.assertIn('set_openai_key(key.text().strip())',source)
-        self.assertIn('CloudEditWorker(self.source.path,reference,output,prompt,get_openai_key()',source)
+        # 1.1.1: the cloud photo route is Kie.ai; the OpenAI key is no longer read by the window.
+        self.assertIn('CloudEditWorker(self.source.path,reference,output,prompt,approved',source)
+        self.assertNotIn('get_openai_key',source)
+        self.assertNotIn('api.openai.com',source)
         self.assertNotIn('if not self.cloud_key:',source)
         self.assertNotIn('prompt,self.cloud_key',source)
 

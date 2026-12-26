@@ -14,10 +14,10 @@ from cloud_credentials import (PROVIDER_TITLES, clear_api_key, get_api_key, key_
 
 _SOURCE_TEXT = {'session': 'введён в этой сессии', 'environment': 'из переменной среды',
                 'keyring': 'сохранён в диспетчере учётных данных Windows', '': 'не задан'}
-_HINTS = {'anthropic': 'Claude: автор текстов, ассистент, поиск в сети. Ключ: console.anthropic.com',
-          'kie': 'Kie.ai: генеративные правки фото и видео. Ключ: kie.ai → API Key',
+_HINTS = {'anthropic': 'Прямой Claude — только резерв, если Kie не отвечает, и только с вашего разрешения ниже. Ключ: console.anthropic.com',
+          'kie': 'Kie.ai — основной путь: Claude (тексты, ассистент, поиск), правки фото и видео. Ключ: kie.ai → API Key',
           'deepinfra': 'DeepInfra: дешёвый второй проверяющий текстов и простые задачи (хэштеги, разбор файлов). Ключ: deepinfra.com → API Keys',
-          'openai': 'OpenAI: необязательный облачный редактор изображений.'}
+          'openai': 'Прямой OpenAI — только резерв для текстов и только с вашего разрешения ниже.'}
 
 
 def key_status_text(provider: str) -> str:
@@ -68,6 +68,14 @@ class ApiKeysDialog(QDialog):
             inner.addLayout(buttons)
             layout.addWidget(box)
             self.rows[provider] = (status, field, remember)
+        import direct_fallback
+        self.reserve = QCheckBox('Разрешить резерв в этой сессии: если Kie не отвечает, использовать мои ключи '
+                                 'Anthropic / OpenAI напрямую (оплата по их тарифам)')
+        self.reserve.setChecked(direct_fallback.allowed())
+        self.reserve.toggled.connect(direct_fallback.allow)
+        layout.addWidget(self.reserve)
+        layout.addWidget(QLabel('Без этой отметки программа обращается только к Kie.ai и DeepInfra. '
+                                'Разрешение действует до закрытия программы.'))
         self.usage = QLabel(usage_summary_text())
         layout.addWidget(self.usage)
         close = QPushButton('Закрыть')

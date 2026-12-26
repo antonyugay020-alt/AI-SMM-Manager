@@ -4,7 +4,9 @@ import re
 import unittest
 import unittest.mock
 from pathlib import Path
+from unittest import mock
 
+A75 = Path(__file__).resolve().parent
 APP = Path(__file__).with_name('app.py').read_text(encoding='utf-8')
 
 
@@ -21,7 +23,7 @@ class ReleaseTitle(unittest.TestCase):
         line = next(i for i, l in enumerate(APP.splitlines()) if 'ТЕСТОВЫЙ КАНДИДАТ' in l)
         guard = APP.splitlines()[line - 1]
         self.assertIn("RELEASE_STATUS != 'RELEASE'", guard)
-        self.assertIn('RELEASE_STATUS', APP.splitlines()[18])
+        self.assertIn('from version_info import APP_VERSION, BUILD_LABEL, RELEASE_STATUS', APP)
 
 
 class ProjectControlStatuses(unittest.TestCase):
@@ -222,4 +224,73 @@ class SelfTestChatActions(unittest.TestCase):
         body = src[src.index('    def chat_actions(self, shots):'):src.index('    def intake(self, shots):')]
         for needle in ('list_tasks(', 'list_rules(', 'active_section', 'SELECT title FROM manager_documents',
                        'SELECT 1 FROM projects'):
+            self.assertIn(needle, body)
+
+
+class KieOnlyRouting(unittest.TestCase):
+    """26.12.2026: models only through Kie; the owner's own Anthropic/OpenAI keys only as an agreed reserve."""
+    def tearDown(self):
+        import direct_fallback
+        direct_fallback.allow(False)
+
+    def test_saved_key_is_not_consent(self):
+        import claude_route as cr, direct_fallback
+        env = {'AI_SMM_DISABLE_KEYRING': '1', 'ANTHROPIC_API_KEY': 'sk-ant-x'}
+        self.assertEqual(cr.claude_credentials(env), (None, ''))
+        direct_fallback.allow(True)
+        self.assertEqual(cr.claude_credentials(env), ('direct', 'sk-ant-x'))
+        self.assertEqual(cr.claude_credentials(dict(env, KIE_AI_API_KEY='k')), ('kie', 'k'))
+
+    def test_openai_text_needs_consent(self):
+        import text_providers as tp
+        env = {'AI_SMM_DISABLE_KEYRING': '1', 'OPENAI_API_KEY': 'sk-x', 'AI_SMM_ENABLE_OPENAI_API': '1'}
+        with mock.patch.object(tp, '_chat_request') as sent:
+            with self.assertRaisesRegex(RuntimeError, 'Разрешить резерв'):
+                tp.call_text('openai/gpt-x', [{'role': 'user', 'content': 'x'}], environ=env)
+        sent.assert_not_called()
+
+    def test_cloud_photo_goes_to_kie(self):
+        src = (A75 / 'app.py').read_text(encoding='utf-8')
+        self.assertNotIn('api.openai.com', src)
+        self.assertNotIn('get_openai_key', src)
+        self.assertIn('pt.kie_edit(', src[src.index('class CloudEditWorker(QThread):'):])
+        self.assertIn("get_api_key('kie')", method('cloud_generate'))
+        self.assertIn('kie_edit_price()', method('cloud_generate'))
+
+    def test_keys_dialog_offers_session_consent(self):
+        src = (A75 / 'api_keys_panel.py').read_text(encoding='utf-8')
+        self.assertIn('direct_fallback.allow', src)
+        self.assertIn('Разрешить резерв в этой сессии', src)
+
+
+class VideoSourcePreview(unittest.TestCase):
+    def test_first_frame_and_caption(self):
+        import shutil, subprocess, tempfile
+        import video_preview as vp
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+            self.skipTest('FFmpeg не установлен')
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / 'clip.mp4'
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                            'testsrc=size=320x240:rate=25', '-t', '2', str(clip)], check=True)
+            frame = vp.frame(clip)
+            self.assertTrue(frame and frame.is_file() and frame.stat().st_size > 0)
+            self.assertIn('320×240', vp.caption(clip))
+            self.assertTrue(vp.is_video(clip))
+
+    def test_source_pane_uses_the_frame(self):
+        block = APP
+        start = block.index("        pix = QPixmap(str(self.path))")
+        self.assertIn('vp.frame(self.path)', block[start:start + 1200])
+        self.assertNotIn('(видео/аудио или неподдерживаемый формат)', block)
+
+
+class SelfTestDocumentButtons(unittest.TestCase):
+    def test_step_is_registered_and_checks_each_button(self):
+        import owner_self_test as st
+        self.assertIn('document_buttons', [k for k, _n, _t in st.STEPS])
+        src = Path(st.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def document_buttons(self, shots):'):src.index('    def intake(self, shots):')]
+        for needle in ('create_manager_document()', 'save_manager_document()', 'rename_manager_document()',
+                       'move_manager_document()', 'delete_manager_document()', 'backup_and_delete(pid'):
             self.assertIn(needle, body)

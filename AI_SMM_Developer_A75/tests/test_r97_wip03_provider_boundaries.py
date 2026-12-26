@@ -8,6 +8,18 @@ from unittest.mock import patch
 import urllib.error
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class ProviderBoundaryRegressions(TestCase):
     def test_one_error_identity_works_for_both_transport_callers(self):
         from provider_errors import OllamaStageError, ProviderHTTPError

@@ -11,6 +11,18 @@ from model_roles import allocate_revision_roles
 CLOUD = {'cloud': True, 'author': ac.AUTHOR_MODEL, 'review_pool': ac.REVIEW_POOL}
 
 
+
+def setUpModule():
+    # 26.12.2026: direct Anthropic/OpenAI are a reserve the owner allows per session.
+    # These tests exercise those transports, so the reserve is allowed here.
+    import direct_fallback
+    direct_fallback.allow(True)
+
+
+def tearDownModule():
+    import direct_fallback
+    direct_fallback.allow(False)
+
 class AuthorScopeTests(unittest.TestCase):
     def test_local_turn_keeps_default_author_and_pool(self):
         with ac.text_author_scope({'cloud': False}, default_model='qwen3:8b') as author:

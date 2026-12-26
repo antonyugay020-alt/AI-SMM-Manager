@@ -83,6 +83,7 @@ STEPS = (
     ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
+    ('document_buttons', 'все', 'Кнопки документов: создать, сохранить правку, переименовать, в раздел, удалить'),
     ('voice', '9', 'Голос: озвучка → распознавание → задание из речи'),
     ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
     ('advice', '10', '«Что дальше» и уведомление Windows'),
@@ -675,6 +676,7 @@ class Session:
         s.step('video_kie', s.video_kie, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('chat_actions', s.chat_actions, needs=('project',))
+        s.step('document_buttons', s.document_buttons, needs=('project',))
         s.step('intake', self.intake)
         s.step('advice', self.advice, needs=('project',))
         self.close()
@@ -1164,6 +1166,80 @@ class Session:
         details = {'проверки': checks, 'чат': s.chat[-8:]}
         require(not failed, 'не выполнено: ' + ', '.join(failed))
         return details
+
+    def document_buttons(self, shots):
+        """The document toolbar must do what each button says, checked in the database
+        (owner 26.12.2026: «все действия внутри оболочки проходят правильно?»)."""
+        from unittest import mock
+        from PySide6.QtWidgets import QInputDialog
+        from document_links import versions
+        s = self
+        appmod = s.appmod
+        main = s.state['pid']
+        checks, failed = {}, []
+
+        def check(name, ok, info=''):
+            checks[name] = ('да' if ok else 'НЕТ') + (f' — {info}' if info else '')
+            if not ok:
+                failed.append(name)
+
+        def doc_row(doc_id):
+            return s.db.execute('SELECT title, kind, content FROM manager_documents WHERE id=?', (doc_id,)).fetchone()
+
+        pid = s.studio.core.projects.create(appmod.storage_base(), 'Проверка кнопок (автотест)', 'Аптека',
+                                            '', appmod.now())
+        try:
+            s.studio.refresh_projects(pid)
+            s.pump(10)
+            s.studio.show_section('plans')
+            s.pump(5)
+            with mock.patch.object(QInputDialog, 'getText', staticmethod(lambda *a, **k: ('Кнопки: черновик', True))):
+                s.studio.create_manager_document()
+            s.pump(5)
+            row = s.db.execute("SELECT id FROM manager_documents WHERE project_id=? AND title='Кнопки: черновик'",
+                               (pid,)).fetchone()
+            doc_id = row[0] if row else None
+            check('создать', bool(doc_id) and doc_row(doc_id)[1] == 'plans', 'раздел «Планы и схемы»')
+            if doc_id:
+                if s.studio.active_document_id != doc_id and doc_id in s.studio.document_ids:
+                    s.studio.document_list.setCurrentRow(s.studio.document_ids.index(doc_id))
+                    s.pump(5)
+                mark = 'Правка из автотеста: акция на доставку по субботам.'
+                s.studio.document_editor.setPlainText('# Кнопки: черновик\n\n' + mark)
+                before = len(versions(s.db, doc_id))
+                s.studio.save_manager_document()
+                s.pump(5)
+                saved = doc_row(doc_id)
+                check('сохранить правку', bool(saved) and mark in (saved[2] or ''),
+                      f'версий: {before} → {len(versions(s.db, doc_id))}')
+                with mock.patch.object(QInputDialog, 'getText',
+                                       staticmethod(lambda *a, **k: ('Кнопки: переименован', True))):
+                    s.studio.rename_manager_document()
+                s.pump(5)
+                check('переименовать', (doc_row(doc_id) or ('',))[0] == 'Кнопки: переименован')
+                with mock.patch.object(QInputDialog, 'getItem', staticmethod(lambda *a, **k: ('Задачи', True))):
+                    s.studio.move_manager_document()
+                s.pump(5)
+                check('в раздел', (doc_row(doc_id) or ('', ''))[1] == 'tasks', 'перенос в «Задачи»')
+                shots.append(s.shot('document_buttons'))
+                if s.studio.active_document_id != doc_id:
+                    s.studio.show_section('tasks')
+                    s.pump(5)
+                    if doc_id in s.studio.document_ids:
+                        s.studio.document_list.setCurrentRow(s.studio.document_ids.index(doc_id))
+                        s.pump(5)
+                s.studio.delete_manager_document()
+                s.pump(5)
+                check('удалить', doc_row(doc_id) is None)
+        finally:
+            try:
+                s.studio.core.controls.backup_and_delete(pid, 'project')
+            except Exception:
+                pass
+            s.studio.refresh_projects(main)
+            s.pump(10)
+        require(not failed, 'не выполнено: ' + ', '.join(failed))
+        return {'проверки': checks}
 
     def intake(self, shots):
         s = self
