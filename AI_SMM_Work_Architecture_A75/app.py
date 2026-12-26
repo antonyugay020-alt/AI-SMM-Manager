@@ -16,7 +16,7 @@ from PIL import Image, ImageEnhance, ImageOps, ImageStat
 
 # Detect existing local engines first. No silent downloads, installs or external uploads.
 from agent_runtime import plan_task, available_tools
-from version_info import APP_VERSION, BUILD_LABEL
+from version_info import APP_VERSION, BUILD_LABEL, RELEASE_STATUS
 from hardware_profile import detect_hardware
 from component_manager import inspect_components, ensure_comfyui_running, get_comfy_checkpoints, comfy_path
 
@@ -1376,7 +1376,8 @@ class Studio(QMainWindow):
         self.download_worker = None
         self.pending_background_prompt = None
         self.setWindowTitle(f'AI SMM Manager — {BUILD_LABEL}')
-        self.setWindowTitle(self.windowTitle() + ' · ТЕСТОВЫЙ КАНДИДАТ — НЕ РЕЛИЗ')
+        if RELEASE_STATUS != 'RELEASE':
+            self.setWindowTitle(self.windowTitle() + ' · ТЕСТОВЫЙ КАНДИДАТ — НЕ РЕЛИЗ')
         self.resize(1540, 920)
         self.setMinimumSize(1050, 680)
         self.apply_workspace_theme()
@@ -4778,9 +4779,18 @@ class Studio(QMainWindow):
                 self._dialogue_reply('Документ переименован: «'+a['new_title']+'».',complete_turn=True)
             elif op=='project_control':
                 result=self.execute_project_control(a['control_scope'],a['target_ids'])
-                if not isinstance(result,dict) or result.get('status') not in ('applied','cancelled','failed'):
+                if not isinstance(result,dict) or result.get('status') not in ('applied','cancelled','failed','blocked'):
                     raise ValueError('Операция проекта не вернула подтверждённый результат')
                 status=result['status']
+                if status=='blocked':
+                    # Another project operation is running: nothing was changed, the turn
+                    # is answered and closed (owner 1.1 run: shown as an error twice).
+                    self._dialogue_reply(result.get('reply') or 'Сначала завершите активные операции проекта.',complete_turn=False)
+                    self.ai_status.setText('Готов')
+                    self._record_dialogue_projection(workspace,plan.turn_id,status='blocked',operation_result=result,
+                        completion_verified=False)
+                    self._fail_dialogue_intake(plan.project_id,plan.turn_id)
+                    return
                 self._dialogue_reply(result.get('reply') or 'Результат операции: '+status,complete_turn=(status=='applied'))
                 self.ai_status.setText({'applied':'Готов','cancelled':'Операция отменена','failed':'Ошибка операции'}[status])
                 self._record_dialogue_projection(workspace,plan.turn_id,status=status,operation_result=result,
