@@ -47,7 +47,7 @@ def list_tasks(db, project_id, *, status='todo'):
 
 
 def set_status(db, project_id, task_id, status):
-    if status not in ('todo', 'done', 'dropped'):
+    if status not in ('todo', 'doing', 'done', 'dropped'):
         raise ValueError('Неизвестный статус задания')
     _ensure(db)
     with db:
@@ -62,7 +62,9 @@ def render_document(tasks) -> str:
              'Задания, которые ассистент выделил из ваших сообщений. Чтобы запустить задание, '
              'отправьте его текст в чат.', '']
     for task in tasks:
-        lines.append(f"- [ ] **{task['title']}** — {SECTION_TITLES.get(task['section'], 'Другое')}")
+        mark = 'x' if task.get('status') == 'done' else ' '
+        doing = ' (в работе)' if task.get('status') == 'doing' else ''
+        lines.append(f"- [{mark}] **{task['title']}** — {SECTION_TITLES.get(task['section'], 'Другое')}{doing}")
         if task.get('details'):
             lines.append(f"  {task['details']}")
     return '\n'.join(lines) + '\n'
@@ -71,7 +73,8 @@ def render_document(tasks) -> str:
 def sync_document(core, db, exporter, project_id, timestamp):
     """Create or update the «Задания из разговора» document in «Задачи»."""
     from uuid import uuid4
-    content = render_document(list_tasks(db, project_id))
+    # 1.2: cards moved on the board keep their column (they were reset to «К работе»).
+    content = render_document([t for t in list_tasks(db, project_id, status=None) if t['status'] != 'dropped'])
     row = db.execute("SELECT id FROM manager_documents WHERE project_id=? AND kind='tasks' AND title=?",
                      (project_id, DOCUMENT_TITLE)).fetchone()
     if row is None:
@@ -81,3 +84,20 @@ def sync_document(core, db, exporter, project_id, timestamp):
     return core.save_document(exporter, project_id=project_id, document_id=row[0], kind='tasks',
                               title=DOCUMENT_TITLE, content=content, updated_at=timestamp,
                               diagram_png=None)
+
+
+_BOARD_STATUS = {'К работе': 'todo', 'В работе': 'doing', 'Готово': 'done', None: 'dropped'}
+
+
+def apply_board_change(db, project_id, card_title, status):
+    """Mirror a board move (or a deletion, status None) of a «Задания из разговора» card.
+
+    Returns the task id that changed, or None when no stored task matches the card.
+    """
+    wanted = ' '.join(str(card_title or '').split()).casefold()
+    for task in list_tasks(db, project_id, status=None):
+        label = f"{task['title']} — {SECTION_TITLES.get(task['section'], 'Другое')}"
+        if ' '.join(label.split()).casefold() == wanted or ' '.join(task['title'].split()).casefold() == wanted:
+            set_status(db, project_id, task['id'], _BOARD_STATUS[status])
+            return task['id']
+    return None

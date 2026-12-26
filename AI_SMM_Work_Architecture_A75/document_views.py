@@ -210,6 +210,7 @@ class TaskBoard(QWidget):
     """Three columns; dragging a card between them changes its status."""
 
     moved = Signal(object, str)
+    removed = Signal(object)
 
     def __init__(self, items: list[dm.TaskItem]):
         super().__init__()
@@ -234,6 +235,29 @@ class TaskBoard(QWidget):
         if item.status != status:
             self.moved.emit(item, status)
 
+    def card_menu(self, column, point):
+        """Right click on a card: move, copy its text, delete (1.2)."""
+        card = column.itemAt(point)
+        if card is None:
+            return
+        column.setCurrentItem(card)
+        item = card.data(Qt.ItemDataRole.UserRole)
+        from PySide6.QtWidgets import QApplication, QMenu
+        menu = QMenu(column)
+        move_to = menu.addMenu('Перенести в')
+        for status in dm.STATUSES:
+            action = move_to.addAction(status, lambda s=status: self.move(item, s))
+            action.setEnabled(status != item.status)
+        menu.addAction('Скопировать текст', lambda: QApplication.clipboard().setText(item.title))
+        menu.addSeparator()
+        menu.addAction('Удалить задачу\tDel', lambda: self.removed.emit(item))
+        popup(menu, column.mapToGlobal(point))
+
+
+def popup(menu, position):
+    """Show a context menu (tests replace this function)."""
+    return menu.exec(position)
+
 
 class _BoardColumn(QListWidget):
     def __init__(self, board, status):
@@ -244,6 +268,14 @@ class _BoardColumn(QListWidget):
         self.setWordWrap(True)
         self.setSpacing(4)
         self.setStyleSheet('QListWidget::item { background:#202c30; color:#e8eaed; border-radius:6px; padding:8px; }')
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda point: board.card_menu(self, point))
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Delete and self.currentItem() is not None:
+            self.board.removed.emit(self.currentItem().data(Qt.ItemDataRole.UserRole))
+            return
+        super().keyPressEvent(event)
 
     def dropEvent(self, event):
         source = event.source()
@@ -488,6 +520,7 @@ class DocumentViews:
                 return _empty(EMPTY['board'])
             board = TaskBoard(items)
             board.moved.connect(self._move_task)
+            board.removed.connect(self._remove_task)
             return board
         if key == 'deadlines':
             items = [t for t in dm.tasks(text) if t.due]
@@ -545,8 +578,31 @@ class DocumentViews:
             self._set_text(dm.set_task_status(self.text(), item, status))
         except ValueError as exc:
             QMessageBox.warning(self.studio, 'Доска задач', str(exc))
+        else:
+            self._board_changed(item, status)
         index = self.tabs.currentIndex()
         self._render(index, self.key_at(index))
+
+    def _remove_task(self, item):
+        answer = QMessageBox.question(self.studio, 'Удалить задачу',
+                                      f'Удалить задачу «{item.title}» из документа?',
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._set_text(dm.remove_task(self.text(), item))
+        except ValueError as exc:
+            QMessageBox.warning(self.studio, 'Доска задач', str(exc))
+        else:
+            self._board_changed(item, None)
+        index = self.tabs.currentIndex()
+        self._render(index, self.key_at(index))
+
+    def _board_changed(self, item, status):
+        hook = getattr(self.studio, 'board_task_changed', None)
+        if callable(hook):
+            hook(item, status)
 
     # --------------------------------------------------------------- export
     def export_current(self):
