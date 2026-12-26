@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+import re
 from assistant_tasks import SECTIONS
 
 MAX_TASKS = 10
@@ -91,7 +92,16 @@ def extract_task_card(message, project, *, model, rules=(), timeout=120, report=
     return card
 
 
-def card_needs_confirmation(card, operation) -> bool:
+_ADD_TO_TASKS = re.compile(r'(добав|запиш|внеси|занеси|постав)\w*\b.{0,40}?\bзадач|\bв\s+задачи\b', re.I | re.S)
+
+
+def asks_to_add_tasks(utterance) -> bool:
+    """The owner explicitly asks to put something into «Задачи» (owner 1.1 run:
+    «Добавь задачу снять рилс в пятницу» got «такого действия нет»)."""
+    return bool(_ADD_TO_TASKS.search(str(utterance or '')))
+
+
+def card_needs_confirmation(card, operation, utterance=None) -> bool:
     """Show the card for new work, several tasks or new requirements (Q20).
 
     Continuations of already confirmed work, plain answers and free navigation
@@ -101,4 +111,6 @@ def card_needs_confirmation(card, operation) -> bool:
         return True
     if not isinstance(card, dict):
         return False
+    if card.get('tasks') and asks_to_add_tasks(utterance):
+        return True
     return len(card.get('tasks') or []) >= 2 or bool(card.get('requirements'))

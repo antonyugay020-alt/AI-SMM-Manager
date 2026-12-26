@@ -4545,7 +4545,16 @@ class Studio(QMainWindow):
     def execute_project_control(self,scope,target_ids):
         """Qt confirmation only; the application core owns backup and deletion."""
         from project_operation_guard import project_operation_busy
-        if project_operation_busy(self):
+        # The dialogue turn that asked for this operation is itself being applied:
+        # it must not count as a competing operation (owner 1.1 run: «очисти все
+        # проекты» was always refused as busy).
+        applying=getattr(self,'_dialogue_applying',False)
+        self._dialogue_applying=False
+        try:
+            busy=project_operation_busy(self)
+        finally:
+            self._dialogue_applying=applying
+        if busy:
             return {'status':'blocked','completion_verified':False,
                 'reply':'Сначала завершите или остановите активные операции проекта.'}
         pid=self.current_project

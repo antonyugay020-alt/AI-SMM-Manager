@@ -2,6 +2,7 @@
 import ast
 import re
 import unittest
+import unittest.mock
 from pathlib import Path
 
 APP = Path(__file__).with_name('app.py').read_text(encoding='utf-8')
@@ -42,3 +43,82 @@ class ProjectControlStatuses(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OwnDialogueIsNotABusyOperation(unittest.TestCase):
+    def test_busy_check_ignores_the_applying_dialogue_turn(self):
+        body = method('execute_project_control')
+        i = body.index('project_operation_busy(self)')
+        self.assertIn('self._dialogue_applying=False', body[:i])
+        self.assertIn('self._dialogue_applying=applying', body[i:])
+
+
+class AddToTasks(unittest.TestCase):
+    def test_explicit_request_shows_the_card_for_one_task(self):
+        import task_extraction as te
+        card = {'tasks': [{'title': 'Снять рилс в пятницу'}], 'requirements': []}
+        self.assertTrue(te.card_needs_confirmation(card, 'respond', 'Добавь задачу снять рилс в пятницу без цен.'))
+        self.assertTrue(te.card_needs_confirmation(card, 'clarify', 'Запиши в задачи: пост про витамины'))
+        self.assertFalse(te.card_needs_confirmation(card, 'respond', 'Как лучше снять рилс?'))
+        self.assertFalse(te.card_needs_confirmation({'tasks': [], 'requirements': []}, 'respond', 'добавь задачу'))
+
+    def test_plain_answer_card_saves_selected_tasks(self):
+        import assistant_controller as ac
+        src = Path(ac.__file__).read_text(encoding='utf-8')
+        block = src[src.index('        if not executes:'):src.index('        if choice == RUN:\n            rest')]
+        self.assertIn('add_tasks(', block)
+        self.assertIn('choice == RUN and selected', block)
+
+
+class VoiceSpeed(unittest.TestCase):
+    def test_cpu_fallback_uses_small_model_and_times_the_phrase(self):
+        import numpy as np
+        import voice_engine as ve
+
+        class Model:
+            def __init__(self, device):
+                self.device = device
+
+            def transcribe(self, *_a, **_k):
+                if self.device == 'cuda':
+                    raise RuntimeError('cublas64_12.dll is not found')
+                return iter([type('S', (), {'text': ' привет '})()]), None
+        made = []
+        t = ve.Transcriber({'whisper_model': 'medium', 'whisper_device': 'cuda'},
+                           factory=lambda name, device, compute_type: made.append((name, device)) or Model(device))
+        import cuda_runtime
+        with unittest.mock.patch.object(cuda_runtime, 'activate'):
+            self.assertEqual(t.transcribe(np.zeros(16000, dtype='float32')), 'привет')
+        self.assertEqual(made[-1], ('small', 'cpu'))
+        self.assertEqual(t.where(), 'процессор')
+        self.assertIsNotNone(t.last_seconds)
+
+    def test_gpu_keeps_profile_model(self):
+        import voice_engine as ve
+        t = ve.Transcriber({'whisper_model': 'medium', 'whisper_device': 'cuda'},
+                           factory=lambda *a, **k: object())
+        import cuda_runtime
+        with unittest.mock.patch.object(cuda_runtime, 'activate'):
+            t.load()
+        self.assertEqual((t.model_name, t.where()), ('medium', 'видеокарта'))
+
+    def test_warm_up_loads_once_in_background(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        import voice_ui
+        loads = []
+
+        class T:
+            loaded = False
+
+            def load(self):
+                loads.append(1)
+                T.loaded = True
+        c = voice_ui.VoiceController(voices_dir=Path('.'), transcriber=T(), synthesizer=object())
+        job = c.warm_up()
+        job.wait(5000)
+        app.processEvents()
+        self.assertEqual(loads, [1])
+        self.assertIsNone(c.warm_up())
