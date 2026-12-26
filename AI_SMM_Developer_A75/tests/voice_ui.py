@@ -10,6 +10,8 @@ on this computer only (faster-whisper + Piper); no sound is sent anywhere.
 """
 from __future__ import annotations
 
+import os
+
 import queue
 import threading
 import time
@@ -246,7 +248,16 @@ class VoiceController(QObject):
         """Load the speech model in the background so the first phrase is not slow."""
         if getattr(self.transcriber, 'loaded', True) or not hasattr(self.transcriber, 'load'):
             return None
-        return self._run(self.transcriber.load, failed=lambda _msg: None)
+        if os.environ.get('AI_SMM_NO_VOICE_WARMUP', '').strip() == '1':
+            return None
+
+        def load_if_cached():
+            # Never download at program start: the first phrase downloads the model as before.
+            cached = getattr(self.transcriber, 'cached', None)
+            if callable(cached) and not cached():
+                return None
+            return self.transcriber.load()
+        return self._run(load_if_cached, failed=lambda _msg: None)
 
     def _recognition_failed(self, message):
         self.notice.emit('Не удалось распознать речь: ' + message)

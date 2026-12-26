@@ -365,3 +365,36 @@ class SubprocessOutputEncoding(unittest.TestCase):
                 if isinstance(flag, ast.Constant) and flag.value is True and 'encoding' not in kws:
                     bad.append(f'{path.name}:{node.lineno}')
         self.assertEqual(bad, [])
+
+
+class VoiceWarmUpNeverDownloads(unittest.TestCase):
+    """CI run of 1.1.1-rc4: the start-up warm-up began a Hugging Face download and the window test died."""
+
+    def test_warm_up_skips_a_model_that_is_not_on_disk(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        import voice_ui
+        loads = []
+
+        class T:
+            loaded = False
+
+            def cached(self):
+                return False
+
+            def load(self):
+                loads.append(1)
+        controller = voice_ui.VoiceController(None, voices_dir=Path('.'), transcriber=T())
+        job = controller.warm_up()
+        if job is not None:
+            job.wait(5000)
+        app.processEvents()
+        self.assertEqual(loads, [])
+
+    def test_cached_check_never_downloads(self):
+        import voice_engine as ve
+        src = Path(ve.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def cached(self)'):src.index('    def load(self)')]
+        self.assertIn('local_files_only=True', body)
