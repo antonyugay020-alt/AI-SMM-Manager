@@ -69,7 +69,7 @@ def _num(value) -> str:
 def probe(source, run=subprocess.run) -> VideoInfo:
     proc = run(['ffprobe', '-v', 'error', '-show_entries',
                 'stream=codec_type,width,height,avg_frame_rate:format=duration,size', '-of', 'json', str(source)],
-               capture_output=True, text=True, timeout=60, creationflags=_flags())
+               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60, creationflags=_flags())
     if proc.returncode:
         raise VideoAIError('Не удалось прочитать видео: ' + (proc.stderr or '')[-300:])
     data = json.loads(proc.stdout or '{}')
@@ -193,7 +193,7 @@ def _encode(nvenc=False):
 
 
 def _ffmpeg(args, run, what):
-    proc = run(args, capture_output=True, text=True, timeout=FFMPEG_LIMIT_S, creationflags=_flags())
+    proc = run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S, creationflags=_flags())
     if proc.returncode:
         raise VideoAIError(what + ': ' + (proc.stderr or '')[-800:])
 

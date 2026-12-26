@@ -49,7 +49,7 @@ def _num(value) -> str:
 
 def _call(run, args, *, timeout=3600, cwd=None):
     try:
-        proc = run(args, capture_output=True, text=True, timeout=timeout, creationflags=_flags(),
+        proc = run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout, creationflags=_flags(),
                    **({'cwd': str(cwd)} if cwd else {}))
     except (OSError, subprocess.SubprocessError) as exc:
         raise VideoExtraError('FFmpeg не запустился: ' + str(exc)) from exc

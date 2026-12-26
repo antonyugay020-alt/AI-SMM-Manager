@@ -119,7 +119,8 @@ class VoiceSpeed(unittest.TestCase):
                 loads.append(1)
                 T.loaded = True
         c = voice_ui.VoiceController(voices_dir=Path('.'), transcriber=T(), synthesizer=object())
-        job = c.warm_up()
+        with mock.patch.dict(os.environ, {'QT_QPA_PLATFORM': 'windows'}):   # as in the real program
+            job = c.warm_up()
         job.wait(5000)
         app.processEvents()
         self.assertEqual(loads, [1])
@@ -346,3 +347,58 @@ class Rc3OwnerRunFixes(unittest.TestCase):
         self.assertIn('self.clean_exit = closed and not left', src)
         run = src[src.index('def run_session(args):'):src.index('STATUS_RU')]
         self.assertLess(run.index('session.save_state()'), run.index('os._exit(0)'))
+
+
+class SubprocessOutputEncoding(unittest.TestCase):
+    """Owner 1.1.1-rc3 run: FFmpeg output read as cp1251 raised UnicodeDecodeError in subprocess reader threads."""
+
+    def test_every_text_mode_process_call_names_its_encoding(self):
+        bad = []
+        for path in sorted(A75.glob('*.py')):
+            if path.name.startswith('test_'):
+                continue
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                kws = {k.arg: k.value for k in node.keywords if k.arg}
+                flag = kws.get('text', kws.get('universal_newlines'))
+                if isinstance(flag, ast.Constant) and flag.value is True and 'encoding' not in kws:
+                    bad.append(f'{path.name}:{node.lineno}')
+        self.assertEqual(bad, [])
+
+
+class VoiceWarmUpNeverDownloads(unittest.TestCase):
+    """CI run of 1.1.1-rc4: the start-up warm-up began a Hugging Face download and the window test died."""
+
+    def test_warm_up_skips_a_model_that_is_not_on_disk(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        self.assertIn("os.environ.get('QT_QPA_PLATFORM', '').strip() == 'offscreen'",
+                      Path(__file__).with_name('voice_ui.py').read_text(encoding='utf-8'))
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        import voice_ui
+        loads = []
+
+        class T:
+            loaded = False
+
+            def cached(self):
+                return False
+
+            def load(self):
+                loads.append(1)
+        controller = voice_ui.VoiceController(None, voices_dir=Path('.'), transcriber=T())
+        with mock.patch.dict(os.environ, {'QT_QPA_PLATFORM': 'windows'}):
+            job = controller.warm_up()
+        if job is not None:
+            job.wait(5000)
+        app.processEvents()
+        self.assertEqual(loads, [])
+
+    def test_cached_check_never_downloads(self):
+        import voice_engine as ve
+        src = Path(ve.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def cached(self)'):src.index('    def load(self)')]
+        self.assertIn('local_files_only=True', body)

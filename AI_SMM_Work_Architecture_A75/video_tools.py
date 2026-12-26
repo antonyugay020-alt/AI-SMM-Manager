@@ -167,7 +167,7 @@ def _flags():
 
 def has_nvenc(run=subprocess.run) -> bool:
     try:
-        proc = run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True,
+        proc = run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True, encoding='utf-8', errors='replace',
                    timeout=15, creationflags=_flags())
     except (OSError, subprocess.SubprocessError):
         return False
@@ -180,7 +180,7 @@ def has_audio_stream(source, run=subprocess.run, which=shutil.which) -> bool:
         return True
     try:
         proc = run(['ffprobe', '-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index',
-                    '-of', 'csv=p=0', str(source)], capture_output=True, text=True, timeout=30,
+                    '-of', 'csv=p=0', str(source)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
                    creationflags=_flags())
     except (OSError, subprocess.SubprocessError):
         return True
@@ -374,12 +374,12 @@ def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shuti
             notify('Собираю итоговое видео…')
             job = build_job(base, output, steps, nvenc=nvenc, has_audio=audio, ctx=ctx,
                             lut=lut, subtitles=subtitles)
-            proc = run(job.args, capture_output=True, text=True, timeout=FFMPEG_LIMIT_S,
+            proc = run(job.args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S,
                        creationflags=_flags(), cwd=str(work))
             if proc.returncode and nvenc:
                 job = build_job(base, output, steps, nvenc=False, has_audio=audio, ctx=ctx,
                                 lut=lut, subtitles=subtitles)
-                proc = run(job.args, capture_output=True, text=True, timeout=FFMPEG_LIMIT_S,
+                proc = run(job.args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S,
                            creationflags=_flags(), cwd=str(work))
             if proc.returncode or not output.is_file() or output.stat().st_size == 0:
                 raise VideoToolError('FFmpeg не смог обработать видео: ' + (proc.stderr or '')[-1500:])

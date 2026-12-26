@@ -237,6 +237,20 @@ class Transcriber:
             cuda_runtime.activate()
         return factory(self.model_name, device=device, compute_type=compute)
 
+    def cached(self) -> bool:
+        """The speech model is already on disk, so loading it downloads nothing.
+        Used by the background warm-up (CI run of 1.1.1-rc4: a warm-up started a
+        Hugging Face download at program start)."""
+        if self._factory is not None:
+            return True
+        try:
+            from faster_whisper.utils import download_model
+            self._resolve()
+            download_model(self.model_name, local_files_only=True)
+            return True
+        except Exception:
+            return False
+
     def load(self):
         with self._lock:
             if self._model is None:

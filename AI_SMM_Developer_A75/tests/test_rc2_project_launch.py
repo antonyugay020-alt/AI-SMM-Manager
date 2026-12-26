@@ -323,7 +323,7 @@ for _ in range(1500):
 out['stopped'] = not studio.launcher.active
 out['tasks_final'] = studio.db.execute(
     "SELECT COUNT(*) FROM assistant_tasks WHERE project_id=? AND status='todo'", (pid,)).fetchone()[0]
-print('RESULT' + json.dumps(out, ensure_ascii=False))
+print('RESULT' + json.dumps(out, ensure_ascii=False), flush=True)
 ''')
 
 

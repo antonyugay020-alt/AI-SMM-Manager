@@ -412,7 +412,7 @@ class VideoTrimWorker(QThread):
             flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
             # NVENC is a separate hardware encoder; its availability is tested by FFmpeg.
             # If unavailable, fall back to the existing high-quality CPU pipeline.
-            encoder_check=subprocess.run(['ffmpeg','-hide_banner','-encoders'],capture_output=True,text=True,
+            encoder_check=subprocess.run(['ffmpeg','-hide_banner','-encoders'],capture_output=True,text=True, encoding='utf-8', errors='replace',
                 timeout=15,creationflags=flags)
             nvenc='h264_nvenc' in encoder_check.stdout
             common=['ffmpeg','-hide_banner','-nostdin','-y','-ss',str(self.start),'-i',str(self.source),
@@ -420,11 +420,11 @@ class VideoTrimWorker(QThread):
             gpu_args=['-c:v','h264_nvenc','-preset','p4','-cq','20','-b:v','0','-c:a','aac',str(self.output)]
             cpu_args=['-c:v','libx264','-preset','veryfast','-crf','20','-c:a','aac',str(self.output)]
             started=time.monotonic()
-            proc=subprocess.run(common+(gpu_args if nvenc else cpu_args),capture_output=True,text=True,
+            proc=subprocess.run(common+(gpu_args if nvenc else cpu_args),capture_output=True,text=True, encoding='utf-8', errors='replace',
                 timeout=3600,creationflags=flags)
             if proc.returncode and nvenc:
                 # Failed GPU attempt may have left an incomplete file. Overwrite on CPU retry.
-                proc=subprocess.run(common+cpu_args,capture_output=True,text=True,timeout=3600,creationflags=flags)
+                proc=subprocess.run(common+cpu_args,capture_output=True,text=True, encoding='utf-8', errors='replace',timeout=3600,creationflags=flags)
             if proc.returncode:raise RuntimeError(proc.stderr[-1500:])
             record_performance('video_trim',time.monotonic()-started,{'gpu_encoder_attempted':nvenc})
             self.done.emit(str(self.output))
@@ -889,7 +889,7 @@ class InstallSegmentationWorker(QThread):
             self.progress.emit('Скачиваю rembg и ONNX Runtime. Подождите…')
             flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
             proc=subprocess.run([sys.executable,'-m','pip','install','rembg[cpu]>=2.0.60,<3'],
-                capture_output=True,text=True,timeout=900,creationflags=flags)
+                capture_output=True,text=True, encoding='utf-8', errors='replace',timeout=900,creationflags=flags)
             if proc.returncode:
                 raise RuntimeError((proc.stderr or proc.stdout)[-1800:])
             self.progress.emit('Библиотеки установлены. Готовлю модель…')
@@ -906,7 +906,7 @@ class InstallOpenCVWorker(QThread):
             proc = subprocess.run(
                 [sys.executable, '-m', 'pip', 'install',
                  'opencv-python-headless>=4.8,<5', 'numpy>=1.26,<3'],
-                capture_output=True, text=True, timeout=240,
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if proc.returncode:
                 raise RuntimeError((proc.stderr or proc.stdout)[-1800:])
