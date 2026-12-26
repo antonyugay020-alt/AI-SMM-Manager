@@ -85,11 +85,18 @@ def consent_needed(db, project_id, environ=None) -> bool:
 def assistant_models(db, project_id, environ=None) -> dict:
     """Models for this project's turn; never sends data without consent."""
     from central_dialogue_transport import default_central_model
+    from local_chat import chat_model
+    try:
+        chat = chat_model(environ)
+    except ValueError:  # a cloud name in the env: never send the chat out
+        from local_chat import DEFAULT_MODEL as chat
     cloud = anthropic_key_present(environ) and cloud_consent(db, project_id) == 'granted'
     if cloud:
         from claude_route import claude_route
         route = claude_route(environ)
-        return {'cloud': True, 'central': AUTHOR_MODEL, 'author': AUTHOR_MODEL,
+        # Q34 (26.12.2026): the chat and task extraction stay on the local
+        # model even with cloud consent; Claude writes and reviews documents.
+        return {'cloud': True, 'central': chat, 'task_extractor': chat, 'author': AUTHOR_MODEL,
                 'reviewer': REVIEWER_MODEL, 'review_pool': review_pool(environ), 'extractor': REVIEWER_MODEL,
                 'research': AUTHOR_MODEL.split('/', 1)[1], 'route': route,
                 # Short chores (hashtags) go to the cheapest available model.
@@ -97,7 +104,7 @@ def assistant_models(db, project_id, environ=None) -> dict:
                 'reason': 'claude_consented'}
     reason = 'no_anthropic_key' if not anthropic_key_present(environ) else (
         'cloud_denied' if cloud_consent(db, project_id) == 'denied' else 'consent_pending')
-    return {'cloud': False, 'central': default_central_model(environ), 'author': LOCAL_MODEL,
+    return {'cloud': False, 'central': default_central_model(environ), 'task_extractor': chat, 'author': LOCAL_MODEL,
             'reviewer': None, 'review_pool': None, 'extractor': LOCAL_MODEL, 'research': None, 'reason': reason}
 
 

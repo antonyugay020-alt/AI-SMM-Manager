@@ -458,7 +458,16 @@ def request_chat(payload, *, stage, timeout=300, attempts=2, report=None,
     started=time.monotonic()
     record_model_event('model_call_started',stage=stage,role=_MODEL_CALL_ROLE.get(),payload=payload)
     try:
-        result=_request_chat(payload,stage=stage,timeout=timeout,attempts=attempts,report=report,endpoint=endpoint)
+        try:
+            result=_request_chat(payload,stage=stage,timeout=timeout,attempts=attempts,report=report,endpoint=endpoint)
+        except Exception as exc:
+            # Q34: some chat models (gpt-oss, Gemma) reject the think switch.
+            # Ask once more without it; every other failure is unchanged.
+            text=str(exc).casefold()
+            if 'think' not in payload or 'think' not in text:
+                raise
+            payload={k:v for k,v in payload.items() if k!='think'}
+            result=_request_chat(payload,stage=stage,timeout=timeout,attempts=attempts,report=report,endpoint=endpoint)
     except Exception as exc:
         record_model_event('model_call_failed',stage=stage,error_type=type(exc).__name__,
             error=str(exc),traceback=traceback.format_exc(),duration_s=round(time.monotonic()-started,3))

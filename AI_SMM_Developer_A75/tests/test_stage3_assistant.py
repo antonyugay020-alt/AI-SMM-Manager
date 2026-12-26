@@ -64,7 +64,9 @@ class ConsentAndModelsTests(unittest.TestCase):
             ac.set_cloud_consent(self.db, 'p1', True)
             models = ac.assistant_models(self.db, 'p1')
             self.assertTrue(models['cloud'])
-            self.assertEqual(models['central'], 'anthropic/claude-sonnet-5-5')
+            # Q34 (26.12.2026): the chat stays local; Claude writes documents.
+            self.assertFalse(models['central'].startswith(('anthropic/', 'openai/')))
+            self.assertEqual(models['author'], 'anthropic/claude-sonnet-5-5')
             self.assertEqual(models['reviewer'], 'anthropic/claude-haiku-5-5')
             # Consent is per project.
             self.assertTrue(ac.consent_needed(self.db, 'p2'))

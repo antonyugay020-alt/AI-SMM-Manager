@@ -64,7 +64,7 @@ IDLE_FAIL_SECONDS = 20
 MODAL_GUARD_MS = 3000
 # A step that blocks the window longer than this is recorded as hung.
 STEP_HANG_LIMIT = 20 * 60
-STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 25 * 60}
+STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 25 * 60, 'chat_models': 6 * 3600}
 LOCAL_TIMEOUT = 25 * 60
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
@@ -89,6 +89,7 @@ STEPS = (
     ('advice', '10', '«Что дальше» и уведомление Windows'),
     ('restart', '8', 'Перезапуск: всё на месте'),
     ('local', 'доп.', 'Запасной режим без облака (qwen3:8b)'),
+    ('chat_models', 'доп.', 'Замер локальных моделей для чата'),
 )
 TITLES = {key: (num, title) for key, num, title in STEPS}
 
@@ -661,6 +662,10 @@ class Session:
         s = self
         s.state.setdefault('ok', {})
         s.state['ok']['preflight'] = True
+        if s.args.chat_models_only:
+            s.step('chat_models', s.chat_models)
+            self.close()
+            return
 
         s.step('launch', s.launch, needs=('preflight',))
         s.step('mode', s.mode)
@@ -1390,7 +1395,87 @@ class Session:
         s.step('restart', restart)
         if not s.args.skip_local:
             s.step('local', local)
+        if s.args.chat_models:
+            s.step('chat_models', s.chat_models)
         self.close()
+
+    def chat_models(self, shots):
+        """Q34: compare local chat models on the same phrases (decisions only, nothing is executed)."""
+        import threading
+        import chat_benchmark as cb
+        from local_chat import CANDIDATES, chat_model
+        s = self
+        names = cb.installed()
+        if names is None:
+            return {'_status': 'skip', '_note': 'Ollama не запущена — модели не сравнить'}
+        pid = s.state.get('pid')
+        if not pid or not s.docs(pid, 'strategy'):
+            appmod = s.appmod
+            pid = s.studio.core.projects.create(appmod.storage_base(), 'Аптека — замер чата (автотест)', 'Аптека',
+                                                PROJECT_DESCRIPTION, appmod.now())
+            for kind, title, text in (('strategy', 'Стратегия аптеки', '# Стратегия\n\nЦели, аудитории, рубрики.'),
+                                      ('plans', 'План запуска', '# План запуска\n\n| Этап | Срок |\n|---|---|\n| Старт | Дни 1–3 |')):
+                s.studio.core.create_document(s.studio._export_document_files, project_id=pid,
+                                              document_id=__import__('uuid').uuid4().hex, kind=kind, title=title,
+                                              content=text, created_at=appmod.now())
+            s.studio.refresh_projects(pid)
+            s.pump(10)
+        snaps = {}
+        for case in cb.CASES:
+            ui = {'section': 'chat', 'source_path': cb.UI_PATHS.get(case.get('ui')), 'reference_path': None,
+                  'capabilities': dict(cb.CAPABILITIES)}
+            snaps[case['text']] = s.studio.core.conversations.snapshot(pid, ui_context=ui)
+        project = dict(next(iter(snaps.values())).get('project') or {})
+        box = {'results': [], 'done': False, 'now': ''}
+
+        def work():
+            try:
+                for cand in CANDIDATES:
+                    model = cand['model']
+                    if not cb.is_installed(model, names):
+                        box['now'] = f'скачиваю {cand["title"]} (~{cand["size_gb"]} ГБ)'
+                        print('  ' + box['now'], flush=True)
+                        ok, secs, err = cb.pull(model)
+                        if not ok:
+                            box['results'].append({'model': model, 'title': cand['title'], 'error': 'не скачалась: ' + err})
+                            continue
+                    box['now'] = f'проверяю {cand["title"]}'
+                    print('  ' + box['now'], flush=True)
+                    try:
+                        result = cb.run_model(model, lambda case: snaps[case['text']], project)
+                    except Exception as exc:
+                        result = {'model': model, 'error': f'{type(exc).__name__}: {exc}'[:300]}
+                    result['title'] = cand['title']
+                    box['results'].append(result)
+                    cb.unload(model)
+            finally:
+                box['done'] = True
+        thread = threading.Thread(target=work, daemon=True, name='chat-benchmark')
+        thread.start()
+        s.wait(lambda: box['done'], 6 * 3600, step=1.0)
+        results = box['results']
+        (s.run_dir / 'chat_models.json').write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
+        lines = []
+        for r in cb.ranked([r for r in results if r.get('rows')]):
+            vram = f"{round(r['vram_mb'] / 1024, 1)} ГБ видео" if r.get('vram_mb') is not None else 'память ?'
+            lines.append(f"{r['title']}: действия {r['actions_ok']}/{r['actions_total']}, "
+                         f"переспросы {r['clarify_ok']}/{r['clarify_total']}, задачи и правила "
+                         f"{r['extract_ok']}/{r['extract_total']}, ответ ~{r['median_s']} с (макс. {r['max_s']} с), "
+                         f"{vram}, ошибок {r['errors']}, оценка {cb.score(r)}")
+        lines += [f"{r.get('title', r['model'])}: {r['error']}" for r in results if r.get('error')]
+        misses = {}
+        for r in results:
+            for row in r.get('rows') or []:
+                if not row.get('ok') or row.get('extract_ok') is False:
+                    misses.setdefault(r.get('title', r['model']), []).append(
+                        f"«{row['text'][:60]}» → {row.get('operation') or row.get('error', '')}"
+                        + ('' if row.get('extract_ok') is not False else f"; задачи {row.get('tasks_found')}"))
+        best = cb.ranked([r for r in results if r.get('rows')])
+        details = {'итог по моделям': lines, 'сейчас в чате': chat_model(),
+                   'лучшая по замеру': best[0]['title'] if best else None,
+                   'промахи': {k: v[:8] for k, v in misses.items()}}
+        require(best, 'ни одна модель не прошла замер: ' + '; '.join(lines)[:400])
+        return details
 
 
 def run_session(args):
@@ -1429,8 +1514,8 @@ def _fmt(value):
     return f'<pre>{text}</pre>' if '\n' in text or len(text) > 160 else text
 
 
-def summary(rows: dict) -> dict:
-    required = [key for key, num, _ in STEPS if num not in ('доп.', '0')]
+def summary(rows: dict, only=None) -> dict:
+    required = list(only) if only else [key for key, num, _ in STEPS if num not in ('доп.', '0')]
     counts = {}
     for key, *_ in STEPS:
         status = rows.get(key, {}).get('status', 'missing')
@@ -1462,7 +1547,7 @@ def write_report(run_dir: Path) -> Path:
     rows = Results(run_dir / 'results.jsonl').read()
     state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8')) if (run_dir / 'state.json').exists() else {}
     info = state.get('preflight', {})
-    total = summary(rows)
+    total = summary(rows, state.get('only'))
     verdict = ('Все обязательные пункты пройдены — можно выпускать 1.0 после ручных пунктов ниже.'
                if total['ready'] else
                'Есть непройденные пункты: ' + ', '.join(TITLES[k][1] for k in total['failed_required']))
@@ -1523,6 +1608,10 @@ def _session_cmd(args, run_dir, session):
            '--home', str(args.home)]
     if args.skip_local:
         cmd.append('--skip-local')
+    if args.chat_models:
+        cmd.append('--chat-models')
+    if args.chat_models_only:
+        cmd.append('--chat-models-only')
     return cmd
 
 
@@ -1597,8 +1686,17 @@ def orchestrate(args) -> int:
         if answer not in ('д', 'да', 'y', 'yes', 'l'):
             print('Отменено, ничего не потрачено.')
             return 5
-    info['downloads'] = [] if args.no_downloads else fetch_assets(home, info)
+    if args.chat_models_only:
+        info['downloads'] = []
+    else:
+        if not args.chat_models and not args.yes:
+            answer = input('\nСравнить в конце локальные модели для чата? Скачает до ~34 ГБ и добавит 1–2 часа. '
+                           'Д — да, Enter — нет: ').strip().lower()
+            args.chat_models = answer in ('д', 'да', 'y', 'yes', 'l')
+        info['downloads'] = [] if args.no_downloads else fetch_assets(home, info)
     state = {'preflight': info, 'ok': {'preflight': True}}
+    if args.chat_models_only:
+        state['only'] = ['chat_models']
     (run_dir / 'state.json').write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
     Results(run_dir / 'results.jsonl').write('preflight', 'pass' if info.get('claude_key') else 'fail',
                                              details=info, error='' if info.get('claude_key') else 'нет ключа Claude')
@@ -1611,7 +1709,9 @@ def orchestrate(args) -> int:
     cd.install_console_guard(diag, who='автотест')
     beat = cd.Heartbeat(run_dir / 'heartbeat_parent.json', who='автотест').start()
     exits = []
-    for session, timeout in ((1, 3 * 3600), (2, 3600)):
+    sessions = ((1, 7 * 3600),) if args.chat_models_only else (
+        (1, (9 if args.chat_models else 3) * 3600), (2, 3600))
+    for session, timeout in sessions:
         print(f'\n--- Сессия {session} {"(основная)" if session == 1 else "(перезапуск)"} ---', flush=True)
         beat.step = f'сессия {session}'
         diag.write(f'сессия {session} запускается')
@@ -1638,7 +1738,7 @@ def orchestrate(args) -> int:
             shutil.copytree(logs, run_dir / 'app_logs', dirs_exist_ok=True)
     report = write_report(run_dir)
     archive = pack(run_dir)
-    total = summary(Results(run_dir / 'results.jsonl').read())
+    total = summary(Results(run_dir / 'results.jsonl').read(), state.get('only'))
     print('\n' + '=' * 70)
     print('ИТОГ:', 'все обязательные пункты пройдены' if total['ready'] else
           'не пройдено: ' + ', '.join(TITLES[k][1] for k in total['failed_required']))
@@ -1661,6 +1761,8 @@ def parse(argv=None):
     p.add_argument('--skip-local', action='store_true', help='не проверять запасной локальный режим')
     p.add_argument('--no-open', action='store_true', help='не открывать отчёт')
     p.add_argument('--no-downloads', action='store_true', help='не скачивать LaMa и голос')
+    p.add_argument('--chat-models', action='store_true', help='в конце сравнить локальные модели для чата')
+    p.add_argument('--chat-models-only', action='store_true', help='только сравнить локальные модели для чата')
     return p.parse_args(argv)
 
 

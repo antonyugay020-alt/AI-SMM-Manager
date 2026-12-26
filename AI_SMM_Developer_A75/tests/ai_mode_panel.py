@@ -64,6 +64,7 @@ def make_button(studio):
             self.setPopupMode(QToolButton.InstantPopup)
             menu = QMenu(self)
             self.keys_action = menu.addAction('Ключи API и расходы…', self.open_keys)
+            self.chat_model_action = menu.addAction('Модель чата (локальная)…', self.choose_chat_model)
             menu.addSeparator()
             self.allow_action = menu.addAction('Разрешить Claude для этого проекта',
                                                lambda: self.set_consent(True))
@@ -88,6 +89,42 @@ def make_button(studio):
         def open_keys(self):
             studio.show_api_keys()
             self.refresh()
+
+        def choose_chat_model(self):
+            """Q34: the chat and the task extraction always run on this local model."""
+            from PySide6.QtWidgets import QInputDialog, QMessageBox
+            import chat_benchmark as cb
+            from local_chat import CANDIDATES, chat_model, set_chat_model
+            current = chat_model()
+            names = cb.installed()
+            options, models = [], []
+            for cand in CANDIDATES:
+                mark = '' if names is None or cb.is_installed(cand['model'], names) else ' — не скачана'
+                options.append(f"{cand['title']} (~{cand['size_gb']} ГБ){mark}")
+                models.append(cand['model'])
+            for name in sorted(names or ()):
+                if not any(cb.is_installed(m, {name}) for m in models) and 'embed' not in name:
+                    options.append(name)
+                    models.append(name)
+            if current not in models:
+                options.insert(0, current)
+                models.insert(0, current)
+            choice, ok = QInputDialog.getItem(
+                self, 'Модель чата',
+                'Разговор в чате и выделение задач всегда идут на локальной модели.\n'
+                'Документы пишет облако, если оно разрешено для проекта.\n'
+                'Сравнить модели на вашем ПК: RUN_CHAT_MODEL_TEST.cmd.\n\nСейчас: ' + current,
+                options, models.index(current), False)
+            if not ok:
+                return
+            model = models[options.index(choice)]
+            if names is not None and not cb.is_installed(model, names):
+                QMessageBox.information(self, 'Модель чата',
+                                        'Модель ещё не скачана. Откройте командную строку и выполните:\n\n'
+                                        f'ollama pull {model}\n\nЗатем выберите её здесь снова.')
+                return
+            set_chat_model(model)
+            studio.append_chat('Система', 'Модель чата: ' + model)
 
         def set_consent(self, granted):
             from assistant_cloud import set_cloud_consent
