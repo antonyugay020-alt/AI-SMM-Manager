@@ -24,7 +24,7 @@ def run_extraction(message, snapshot, plan, models):
     rules = list(models.get('rules') or [])  # read on the UI thread before the worker starts
     try:
         from task_extraction import extract_task_card
-        return extract_task_card(message, snapshot.get('project') or {}, model=models['extractor'], rules=rules)
+        return extract_task_card(message, snapshot.get('project') or {}, model=models.get('task_extractor') or models['extractor'], rules=rules)
     except Exception as exc:
         return {'tasks': [], 'requirements': [], 'error': str(exc)[:300]}
 

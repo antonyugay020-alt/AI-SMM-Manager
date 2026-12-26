@@ -47,7 +47,11 @@ def default_central_model(env=None):
     # rc16, owner decision 24.12.2026: without an explicit opt-in the chat never
     # goes to OpenAI. Local mode and the time before cloud consent use Ollama
     # (an OpenAI key saved for the photo editor had been billed for GPT-5 chat).
-    return str(env.get('AI_SMM_LOCAL_DIALOGUE_MODEL') or 'qwen3:8b').strip() or 'qwen3:8b'
+    from local_chat import DEFAULT_MODEL, chat_model
+    try:
+        return chat_model(env)
+    except ValueError:  # misconfigured: stay local; the transport refuses it explicitly
+        return DEFAULT_MODEL
 
 
 def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=None):
@@ -55,7 +59,8 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
     mode = os.environ.get('AI_SMM_DIALOGUE_MODE', 'hybrid').strip().lower()
     if mode not in {'hybrid', 'gpt', 'local'}:
         raise ValueError('AI_SMM_DIALOGUE_MODE должен быть hybrid, gpt или local')
-    local = str(os.environ.get('AI_SMM_LOCAL_DIALOGUE_MODEL', 'qwen3:8b')).strip()
+    from local_chat import chat_model
+    local = chat_model()
     if mode == 'local' or (mode == 'hybrid' and primary.startswith(_CLOUD_PREFIXES) and _unambiguously_casual(payload)):
         if not local or local.startswith(_CLOUD_PREFIXES):
             raise ValueError('Локальная модель диалога должна быть моделью Ollama')
