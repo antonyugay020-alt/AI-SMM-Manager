@@ -4340,6 +4340,7 @@ class Studio(QMainWindow):
         who = str(speaker)
         message = str(content)
         if created_at is None:
+            self._chat_serial=getattr(self,'_chat_serial',0)+1
             self.record_project_diagnostic('interface_message',{'speaker':who,'content':message})
         user = who in ('Вы', 'user')
         assistant = who in ('AI', 'AI-менеджер', 'assistant')
@@ -4758,11 +4759,15 @@ class Studio(QMainWindow):
                 return
             if op in ('respond','clarify'):
                 clarification=(canonical_request(plan),json.dumps(a,ensure_ascii=False)) if op=='clarify' else None
+                from reply_honesty import honest_reply
+                reply=honest_reply(a['reply'],op)
+                if reply!=a['reply']:
+                    self.record_project_diagnostic('reply_claims_action',{'operation':op,'reply':a['reply'][:500]})
                 # User reply, clarification registry and intake completion have
                 # exactly one SQLite owner; never publish a partial outcome.
-                self.core.conversations.publish_reply(plan.project_id,plan.turn_id,a['reply'],
+                self.core.conversations.publish_reply(plan.project_id,plan.turn_id,reply,
                     timestamp=now(),clarification=clarification)
-                self.append_chat('AI-менеджер',a['reply'])
+                self.append_chat('AI-менеджер',reply)
                 self.ai_status.setText('Нужно уточнение' if op=='clarify' else 'Готов')
                 self._record_dialogue_projection(workspace,plan.turn_id,
                     status='question' if op=='clarify' else 'responded',side_effects=False)
@@ -4814,6 +4819,7 @@ class Studio(QMainWindow):
                 self._record_dialogue_projection(workspace,plan.turn_id,status='research_started',completion_verified=False)
                 return
             elif op in ('image_edit','video_trim','video_edit'):
+                said=getattr(self,'_chat_serial',0)
                 if str(self.source.path or '')!=str(plan.snapshot['ui_context'].get('source_path') or ''):
                     raise ValueError('Исходный файл изменился во время анализа')
                 if str(self.reference.path or '')!=str(plan.snapshot['ui_context'].get('reference_path') or ''):
@@ -4839,6 +4845,13 @@ class Studio(QMainWindow):
                 self._record_dialogue_projection(workspace,plan.turn_id,status='tool_dispatched' if media is not None else 'tool_not_started',completion_verified=False)
                 if media is None:
                     self._fail_dialogue_intake(plan.project_id,plan.turn_id)
+                    if getattr(self,'_chat_serial',0)==said:
+                        # Some starts return silently (another job still running, no source):
+                        # the owner must not be left without an answer.
+                        self.append_chat('AI-менеджер','Обработка не запущена: другая обработка ещё идёт, '
+                                         'не выбран исходник или подтверждение было отклонено. '
+                                         'Исходник не изменён. Повторите, когда текущая работа закончится.')
+                    self.ai_status.setText('Готов')
                 # A dispatched tool is not an accepted artifact. The receipt
                 # remains resolving until the registry commits its real output.
                 return

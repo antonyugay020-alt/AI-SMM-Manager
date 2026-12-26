@@ -82,6 +82,7 @@ STEPS = (
     ('video', '5', 'Видео из чата: 9:16, обрезка, субтитры'),
     ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
+    ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
     ('voice', '9', 'Голос: озвучка → распознавание → задание из речи'),
     ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
     ('advice', '10', '«Что дальше» и уведомление Windows'),
@@ -673,6 +674,7 @@ class Session:
         s.step('video', s.video, needs=('project',))
         s.step('video_kie', s.video_kie, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
+        s.step('chat_actions', s.chat_actions, needs=('project',))
         s.step('intake', self.intake)
         s.step('advice', self.advice, needs=('project',))
         self.close()
@@ -1091,6 +1093,77 @@ class Session:
         require(tasks, 'из распознанной фразы не появилось задание в «Задачах»')
         return details
 
+
+    def chat_actions(self, shots):
+        """Every chat action must change what it says it changed (owner 1.1 / 1.1.1-rc1:
+        «Задача добавлена» with an empty «Задачи», deletion always refused)."""
+        s = self
+        appmod = s.appmod
+        main = s.state['pid']
+        checks, failed = {}, []
+
+        def check(name, ok, info=''):
+            checks[name] = ('да' if ok else 'НЕТ') + (f' — {info}' if info else '')
+            if not ok:
+                failed.append(name)
+
+        def turn(text, pid):
+            t = s.send(text)
+            ok, state = s.wait_turn(pid, t, TURN_TIMEOUT)
+            return state
+
+        from assistant_tasks import list_tasks
+        from project_rules import list_rules
+        s.studio.refresh_projects(main)
+        s.pump(10)
+        s.card_choice = 'run'
+        before = {t['title'] for t in list_tasks(s.db, main)}
+        state = turn('Добавь задачу снять сторис про доставку в субботу', main)
+        new = [t['title'] for t in list_tasks(s.db, main) if t['title'] not in before]
+        check('добавить задачу', any('сторис' in t.casefold() for t in new), f'{state}; {new[:2]}')
+
+        rules_before = {r['text'] for r in list_rules(s.db, main)}
+        state = turn('Запомни правило для проекта: не использовать слово «дёшево» в текстах', main)
+        new_rules = [r['text'] for r in list_rules(s.db, main) if r['text'] not in rules_before]
+        check('правило проекта', any('дёшев' in r.casefold() or 'дешев' in r.casefold() for r in new_rules),
+              f'{state}; {new_rules[:2]}')
+
+        state = turn('Открой стратегию', main)
+        doc = s.db.execute('SELECT kind FROM manager_documents WHERE id=?',
+                           (getattr(s.studio, 'active_document_id', None),)).fetchone()
+        check('открыть документ', s.studio.active_section == 'strategy' and bool(doc) and doc[0] == 'strategy',
+              f'{state}; раздел {s.studio.active_section}')
+        shots.append(s.shot('chat_actions_open'))
+
+        # Rename and delete run in a separate project: later steps need the launch documents.
+        pid = s.studio.core.projects.create(appmod.storage_base(), 'Проверка действий (автотест)', 'Аптека',
+                                            '', appmod.now())
+        from assistant_cloud import set_cloud_consent
+        set_cloud_consent(s.db, pid, True)
+        doc_id = 'selftest' + hashlib.sha256(pid.encode()).hexdigest()[:12]
+        s.studio.core.create_document(s.studio._export_document_files, project_id=pid, document_id=doc_id,
+                                      kind='plans', title='Черновик плана', content='# Черновик плана\n\n1. Пункт',
+                                      created_at=appmod.now())
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        state = turn('Переименуй документ «Черновик плана» в «План акций на январь»', pid)
+        title = s.db.execute('SELECT title FROM manager_documents WHERE id=?', (doc_id,)).fetchone()
+        check('переименовать документ', bool(title) and title[0] == 'План акций на январь',
+              f'{state}; {title[0] if title else "нет документа"}')
+
+        state = turn('Удали этот проект', pid)
+        gone = s.db.execute('SELECT 1 FROM projects WHERE id=?', (pid,)).fetchone() is None
+        check('удалить проект', gone, str(state))
+        if not gone:
+            try:
+                s.studio.core.controls.backup_and_delete(pid, 'project')
+            except Exception:
+                pass
+        s.studio.refresh_projects(main)
+        s.pump(10)
+        details = {'проверки': checks, 'чат': s.chat[-8:]}
+        require(not failed, 'не выполнено: ' + ', '.join(failed))
+        return details
 
     def intake(self, shots):
         s = self

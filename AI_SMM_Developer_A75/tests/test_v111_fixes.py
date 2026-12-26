@@ -183,3 +183,43 @@ class AddTaskWithoutCard(unittest.TestCase):
         go_on, settled, titles = self.run_gate('Как лучше снять рилс?', assistant_ui.RUN)
         self.assertTrue(go_on)
         self.assertEqual((settled, titles), ([], []))
+
+
+class HonestPlainAnswers(unittest.TestCase):
+    def test_claims_get_a_note_offers_do_not(self):
+        import reply_honesty as rh
+        for text in ('Задача добавлена.', 'Добавляю в «Задачи»: снять рилс в пятницу.', 'Я удалил старый план.',
+                     'Стратегия обновлена с учётом доставки.'):
+            self.assertIn(rh.NOTE, rh.honest_reply(text, 'respond'), text)
+        for text in ('Могу создать документ с задачами. Создать?', 'До свидания! Если понадобится — напишите.',
+                     'В контент-плане 7 постов, хэштеги указаны.', 'Готов помочь со стратегией.'):
+            self.assertEqual(rh.honest_reply(text, 'respond'), text, text)
+        self.assertEqual(rh.honest_reply('Задача добавлена.', 'clarify'), 'Задача добавлена.')
+
+    def test_dialogue_shows_the_checked_reply(self):
+        caller = method('_apply_dialogue_finished')
+        block = caller[caller.index("if op in ('respond','clarify'):"):caller.index("if op=='cancel_pending':")]
+        self.assertIn('honest_reply(', block)
+        self.assertIn("append_chat('AI-менеджер',reply)", block)
+
+
+class MediaStartNeverSilent(unittest.TestCase):
+    def test_not_started_media_answers_when_nothing_was_said(self):
+        caller = method('_apply_dialogue_finished')
+        block = caller[caller.index("elif op in ('image_edit','video_trim','video_edit'):"):]
+        block = block[:block.index('            else:\n                request,context')]
+        self.assertIn("said=getattr(self,'_chat_serial',0)", block)
+        self.assertIn("getattr(self,'_chat_serial',0)==said", block)
+        self.assertIn('Обработка не запущена', block)
+        self.assertIn("self._chat_serial=getattr(self,'_chat_serial',0)+1", method('append_chat'))
+
+
+class SelfTestChatActions(unittest.TestCase):
+    def test_step_is_registered_and_checks_the_database(self):
+        import owner_self_test as st
+        self.assertIn('chat_actions', [k for k, _n, _t in st.STEPS])
+        src = Path(st.__file__).read_text(encoding='utf-8')
+        body = src[src.index('    def chat_actions(self, shots):'):src.index('    def intake(self, shots):')]
+        for needle in ('list_tasks(', 'list_rules(', 'active_section', 'SELECT title FROM manager_documents',
+                       'SELECT 1 FROM projects'):
+            self.assertIn(needle, body)

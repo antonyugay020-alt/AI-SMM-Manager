@@ -46,7 +46,7 @@ REQUIRED_FILES = REQUIRED_FILES | frozenset({
     'publication_package.py', 'publication_panel.py', 'publication_posts.py', 'publication_results.py',
     'publication_runtime.py', 'result_application.py', 'result_publication_runtime.py',
     'sqlite_transaction_core.py', 'task_extraction.py', 'task_lifecycle.py', 'task_outcome_runtime.py',
-    'task_provenance.py', 'usage_ledger.py', 'video_ai.py', 'cuda_runtime.py', 'video_edit_worker.py', 'video_extras.py', 'video_tools.py',
+    'task_provenance.py', 'usage_ledger.py', 'video_ai.py', 'cuda_runtime.py', 'reply_honesty.py', 'video_edit_worker.py', 'video_extras.py', 'video_tools.py',
     'voice_engine.py', 'voice_ui.py',
 })
 
