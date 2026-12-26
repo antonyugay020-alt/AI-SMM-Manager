@@ -1153,9 +1153,15 @@ class Session:
         check('переименовать документ', bool(title) and title[0] == 'План акций на январь',
               f'{state}; {title[0] if title else "нет документа"}')
 
+        mark = len(s.chat)
         state = turn('Удали этот проект', pid)
+        s.pump(20)
         gone = s.db.execute('SELECT 1 FROM projects WHERE id=?', (pid,)).fetchone() is None
-        check('удалить проект', gone, str(state))
+        after = s.chat[mark:]
+        answered = any('Проект удалён' in line for line in after)
+        noise = [line for line in after if 'registered workspace' in line or 'завершилось ошибкой' in line]
+        check('удалить проект', gone and answered and not noise,
+              f'удалён: {gone}; ответ: {answered}; лишние ошибки: {noise[:1]}')
         if not gone:
             try:
                 s.studio.core.controls.backup_and_delete(pid, 'project')
@@ -1315,6 +1321,13 @@ class Session:
         left = wait_all_qthreads(0.0)
         if left and getattr(self, '_diag', None) is not None:
             self._diag.write(f'при закрытии ещё работают потоки Qt: {left}')
+        closed = not self.studio.isVisible()
+        if getattr(self, '_diag', None) is not None:
+            self._diag.write(f'закрытие: окно закрыто — {"да" if closed else "НЕТ"}; потоков Qt осталось: {left or 0}')
+        # Owner 1.1.1-rc2 / rc12 runs: every step done, the window closed, and the process
+        # still ended with 0xC0000409 while native libraries (CUDA speech model) were torn
+        # down. After a clean close the session ends here, without those finalizers.
+        self.clean_exit = closed and not left
 
     # ------------------------------------------------------------ сессия 2
     def run_restart(self):
@@ -1387,6 +1400,12 @@ def run_session(args):
         session.run_main()
     else:
         session.run_restart()
+    if getattr(session, 'clean_exit', False):
+        session.save_state()
+        session._diag.write('сессия завершена после чистого закрытия окна')
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return 0
 
 

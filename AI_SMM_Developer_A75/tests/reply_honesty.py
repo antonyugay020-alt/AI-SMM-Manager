@@ -28,8 +28,26 @@ def claims_action(reply) -> bool:
     return False
 
 
-def honest_reply(reply, operation) -> str:
+# «правило автоматически не сохраняется», «я не могу сохранить», «не запоминаю между сессиями».
+_DENIAL = re.compile(r'\bне\s+(?:\w+\s+){0,2}(?:сохран|запомина|записыва|добавля|могу\s+(?:сохран|запомн|запис|добав))\w*', re.I)
+
+
+def drop_save_denials(reply) -> str:
+    """Remove sentences that deny a save the program has just made (owner 1.1.1-rc2 run:
+    the rule was saved by the card, the answer said it «автоматически не сохраняется»)."""
+    parts = re.split(r'(?<=[.!?])\s+', str(reply or '').strip())
+    kept = [p for p in parts if not _DENIAL.search(p)]
+    return ' '.join(kept).strip() or str(reply or '')
+
+
+def honest_reply(reply, operation, *, saved=False) -> str:
+    """``saved``: the task card saved tasks or rules in this turn, so a claim is true
+    and a denial is false."""
     text = str(reply or '')
-    if operation != 'respond' or not claims_action(text):
+    if operation != 'respond':
+        return text
+    if saved:
+        return drop_save_denials(text)
+    if not claims_action(text):
         return text
     return text.rstrip() + '\n\n' + NOTE
