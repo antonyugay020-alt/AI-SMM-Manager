@@ -1539,47 +1539,26 @@ class Studio(QMainWindow):
         video_layout = QVBoxLayout(self.video_workspace)
         video_split = QSplitter(Qt.Horizontal)
         video_library_panel = QWidget()
+        video_library_panel.setMaximumWidth(200)
         video_library_layout = QVBoxLayout(video_library_panel)
-        video_library_layout.addWidget(QLabel('МАТЕРИАЛЫ ПРОЕКТА · фото, видео, аудио'))
-        self.video_media_list = QListWidget()
+        video_library_layout.addWidget(QLabel('МАТЕРИАЛЫ ПРОЕКТА'))
+        from video_editor_ui import MediaBin
+        self.video_media_list = MediaBin()
         self.video_media_list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.video_media_list.setDragEnabled(True)
+        self.video_media_list.setToolTip('Перетащите файл на нужную дорожку редактора или дважды щёлкните по нему')
         self.video_media_list.itemDoubleClicked.connect(self.preview_video_media)
         video_library_layout.addWidget(self.video_media_list)
-        video_add = QPushButton('Добавить выбранное на монтажную шкалу')
+        video_add = QPushButton('Добавить выбранное на шкалу ↓')
         video_add.clicked.connect(self.add_video_timeline_items)
         video_library_layout.addWidget(video_add)
         video_split.addWidget(video_library_panel)
-        video_edit_panel = QWidget()
-        video_edit_layout = QVBoxLayout(video_edit_panel)
-        video_edit_layout.addWidget(QLabel('ПРЕДПРОСМОТР'))
-        self.video_preview = Preview('Выберите файл в библиотеке')
-        video_edit_layout.addWidget(self.video_preview, 3)
-        video_edit_layout.addWidget(QLabel('МОНТАЖНАЯ ШКАЛА · черновик'))
-        self.video_timeline = QListWidget()
-        self.video_timeline.setSelectionMode(QListWidget.ExtendedSelection)
-        video_edit_layout.addWidget(self.video_timeline, 2)
-        video_controls = QHBoxLayout()
-        for title, handler in [('↑', self.video_timeline_up), ('↓', self.video_timeline_down), ('Убрать', self.video_timeline_remove)]:
-            button = QPushButton(title)
-            button.clicked.connect(handler)
-            video_controls.addWidget(button)
-        video_edit_layout.addLayout(video_controls)
-        # 1.2: the timeline is joined by the same FFmpeg path as «склей ролики» in the chat.
-        assemble_row = QHBoxLayout()
-        self.video_assemble_aspect = QComboBox()
-        self.video_assemble_aspect.addItems(['Формат как у роликов', '9:16 (Reels, сторис)', '4:5', '1:1', '16:9'])
-        assemble_row.addWidget(self.video_assemble_aspect)
-        self.video_assemble_subtitles = QCheckBox('Субтитры по речи')
-        assemble_row.addWidget(self.video_assemble_subtitles)
-        self.video_assemble_button = QPushButton('▶ Собрать видео')
-        self.video_assemble_button.clicked.connect(self.assemble_video_timeline)
-        assemble_row.addWidget(self.video_assemble_button)
-        video_edit_layout.addLayout(assemble_row)
-        video_edit_layout.addWidget(QLabel('Расставьте ролики по порядку и нажмите «Собрать видео»: итог сохраняется '
-                                           'отдельным файлом, исходники не меняются. Обрезка, цвет, скорость и ИИ-правка — '
-                                           'командой в чат. Двойной клик открывает файл в проигрывателе Windows.'))
+        # 1.2: the montage page is a full video editor (video_editor_ui.py).
+        from video_editor_ui import VideoEditorWidget
+        self.video_editor = VideoEditorWidget(self)
+        video_edit_panel = self.video_editor
         video_split.addWidget(video_edit_panel)
-        video_split.setSizes([330, 700])
+        video_split.setSizes([260, 1000])
         video_layout.addWidget(video_split)
         self.media_mode_pages.addWidget(self.video_workspace)
         media_layout.addWidget(self.media_mode_pages, 1)
@@ -3009,6 +2988,11 @@ class Studio(QMainWindow):
         # let its follow-up confirmation act on the newly selected project.
         self._pending_project_delete = None
         self.current_project = self.project_ids[row] if 0 <= row < len(self.project_ids) else None
+        editor = getattr(self, 'video_editor', None)
+        if editor is not None:
+            # Each project keeps its own montage; the old one is saved first.
+            editor.set_project(self.current_project,
+                               self.core.workspace(self.current_project) if self.current_project else None)
         self.assets.clear()
         self.asset_paths = []
         self.source.show_file(None)
@@ -3088,6 +3072,9 @@ class Studio(QMainWindow):
             self.refresh_video_library()
 
     def refresh_video_library(self):
+        editor = getattr(self, 'video_editor', None)
+        if editor is not None and self.current_project:
+            editor.set_project(self.current_project, self.core.workspace(self.current_project))
         self.video_media_list.clear()
         paths = list(dict.fromkeys(self.working_sources + self.result_versions))
         for path in paths:
@@ -3096,60 +3083,15 @@ class Studio(QMainWindow):
             self.video_media_list.addItem(item)
 
     def preview_video_media(self, item):
+        """Double click: put the file on the editor timeline (music goes to its own track)."""
         path = item.data(Qt.UserRole)
-        if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
-            self.video_preview.show_file(path)
-        else:
-            # The first frame is shown; playback goes to the system player.
-            self.video_preview.show_file(path)
-            from PySide6.QtGui import QDesktopServices
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-
-    def assemble_video_timeline(self):
-        """Join the timeline clips in their order (plus format and subtitles if chosen)."""
-        clips = [self.video_timeline.item(i).data(Qt.UserRole) for i in range(self.video_timeline.count())]
-        clips = [c for c in clips if c and Path(c).suffix.lower() in {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v'}]
-        if len(clips) < 2:
-            QMessageBox.information(self, 'Собрать видео',
-                                    'Добавьте на монтажную шкалу хотя бы два видеоролика.')
-            return None
-        aspect = self.video_assemble_aspect.currentText().split(' ')[0]
-        words = ['склей ролики с монтажной шкалы']
-        if ':' in aspect:
-            words.append('в формат ' + aspect)
-        if self.video_assemble_subtitles.isChecked():
-            words.append('и добавь субтитры')
-        self.source.show_file(clips[0])
-        from video_edit_worker import start_video_edit
-        self.video_worker = start_video_edit(self, None, ' '.join(words))
-        if self.video_worker is not None and hasattr(self, 'ai_status'):
-            self.ai_status.setText('Обработка видео…')
-        return self.video_worker
+        if path:
+            self.video_editor.add_files([str(path)])
 
     def add_video_timeline_items(self):
-        for item in self.video_media_list.selectedItems():
-            path = item.data(Qt.UserRole)
-            entry = QListWidgetItem(Path(path).name)
-            entry.setData(Qt.UserRole, path)
-            self.video_timeline.addItem(entry)
-
-    def video_timeline_remove(self):
-        for item in self.video_timeline.selectedItems():
-            self.video_timeline.takeItem(self.video_timeline.row(item))
-
-    def video_timeline_up(self):
-        row = self.video_timeline.currentRow()
-        if row > 0:
-            item = self.video_timeline.takeItem(row)
-            self.video_timeline.insertItem(row - 1, item)
-            self.video_timeline.setCurrentRow(row - 1)
-
-    def video_timeline_down(self):
-        row = self.video_timeline.currentRow()
-        if 0 <= row < self.video_timeline.count() - 1:
-            item = self.video_timeline.takeItem(row)
-            self.video_timeline.insertItem(row + 1, item)
-            self.video_timeline.setCurrentRow(row + 1)
+        paths = [str(i.data(Qt.UserRole)) for i in self.video_media_list.selectedItems() if i.data(Qt.UserRole)]
+        if paths:
+            self.video_editor.add_files(paths)
 
     def workspace_item(self, path):
         item = QListWidgetItem(Path(path).name)

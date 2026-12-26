@@ -285,18 +285,25 @@ class StudioMouseActions(unittest.TestCase):
 
 MONTAGE_SCRIPT = textwrap.dedent(r"""
 import faulthandler, json, subprocess, sys, time
-faulthandler.dump_traceback_later(200, exit=True)
+faulthandler.dump_traceback_later(300, exit=True)
 from pathlib import Path
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox, QListWidgetItem
+from PySide6.QtCore import Qt, QPoint, QPointF
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMessageBox, QInputDialog
 messages = []
 QMessageBox.warning = staticmethod(lambda *a, **k: messages.append(a[1:]))
 QMessageBox.information = staticmethod(lambda *a, **k: messages.append(a[1:]))
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+QInputDialog.getMultiLineText = staticmethod(lambda *a, **k: ('Доставка за час', True))
+QInputDialog.getText = staticmethod(lambda *a, **k: ('Скидки недели', True))
 import app as appmod
+import video_editor_ui as veu
+import video_project as vp
+from video_edit_worker import clips_for_join
 qapp = QApplication.instance() or QApplication([])
-studio = appmod.Studio(); studio.resize(1400, 900); studio.show()
+studio = appmod.Studio(); studio.resize(1500, 950); studio.show()
 pid = studio.core.projects.create(appmod.storage_base(), 'Видео', 'Видео', '', appmod.now())
+other = studio.core.projects.create(appmod.storage_base(), 'Другой', 'Видео', '', appmod.now())
 studio.refresh_projects(pid)
 def pump(n=8):
     for _ in range(n):
@@ -305,30 +312,92 @@ media = Path(sys.argv[1]); clips = []
 for i, colour in enumerate(('red', 'blue')):
     clip = media / f'клип {i}.mp4'
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
-                    f'color=c={colour}:s=320x240:d=1', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono',
-                    '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)], check=True)
+                    f'color=c={colour}:s=320x240:d=2', '-f', 'lavfi', '-i', 'sine=f=300:r=44100',
+                    '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)], check=True)
     clips.append(str(clip))
+subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=yellow:s=100x100',
+                '-frames:v', '1', str(media / 'наклейка.png')], check=True)
 studio.show_section('content'); pump()
-out = {'engine_mode': studio.engine_mode}
-out['one_clip'] = studio.assemble_video_timeline() is None
-for clip in clips:
-    entry = QListWidgetItem(Path(clip).name); entry.setData(Qt.UserRole, clip); studio.video_timeline.addItem(entry)
-studio.video_assemble_aspect.setCurrentIndex(1)
-worker = studio.assemble_video_timeline()
-out['started'] = worker is not None
-for _ in range(600):
-    pump(1)
-    if worker is not None and worker.isFinished(): break
-pump(20)
-done = sorted(p for p in studio.core.workspace(pid).joinpath('processed').glob('*.mp4'))
+studio.media_mode.setCurrentIndex(1); pump()
+ed = studio.video_editor; tl = ed.timeline
+out = {'editor': type(ed).__name__, 'path': str(ed.path)}
+added = ed.add_files(clips); pump()
+out['clips'] = len(ed.project.clips)
+out['duration'] = ed.project.duration()
+out['join_order'] = [Path(c).name for c in clips_for_join(studio, None)]
+# Split at 1 s with the toolbar button.
+tl.set_playhead(1.0); ed.buttons['split'].click(); pump()
+out['after_split'] = [round(c.duration, 2) for c in ed.project.clips]
+# Trim the right edge of the last clip by mouse: drag 0.5 s to the left.
+last = ed.project.clips[-1]
+start = ed.project.clip_starts()[-1]
+y = int(tl.row_top('main') + veu.ROW_H / 2)
+x_edge = int(tl.x_of(start + last.duration) - 2)
+QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x_edge, y))
+QTest.mouseMove(tl, QPoint(x_edge - int(tl.pps * 0.5), y))
+QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x_edge - int(tl.pps * 0.5), y)); pump()
+out['trimmed'] = round(last.duration, 2)
+# Move the last clip to the front by mouse.
+x_mid = int(tl.x_of(ed.project.clip_starts()[-1] + last.duration / 2))
+QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(x_mid, y))
+QTest.mouseMove(tl, QPoint(x_mid - 40, y)); QTest.mouseMove(tl, QPoint(int(tl.x_of(0.05)), y))
+QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(tl.x_of(0.05)), y)); pump()
+out['first_after_move'] = ed.project.clips[0].id == last.id
+# Undo puts it back, redo moves it again.
+ed.undo(); pump(); out['undo'] = ed.project.clips[0].id != last.id
+ed.redo(); pump(); out['redo'] = ed.project.clips[0].id == last.id
+# Text from the toolbar, dragged in the preview.
+tl.set_playhead(0.5); ed.buttons['text'].click(); pump()
+text = ed.project.texts[0]
+out['text'] = text.text
+rect = ed.canvas.frame_rect()
+box = [b for k, i, b, e in ed.canvas.elements(rect) if i is text][0]
+QTest.mousePress(ed.canvas, Qt.LeftButton, Qt.NoModifier, box.center().toPoint())
+QTest.mouseMove(ed.canvas, box.center().toPoint() + QPoint(0, int(rect.height() * 0.3)))
+QTest.mouseRelease(ed.canvas, Qt.LeftButton, Qt.NoModifier, box.center().toPoint() + QPoint(0, int(rect.height() * 0.3)))
+pump()
+out['text_y'] = round(text.y, 2)
+# Sticker with two keyframes.
+ed.add_files([str(media / 'наклейка.png')], row='overlays', at=0.0); pump()
+ov = ed.project.overlays[0]
+ed.add_keyframe(ov, 0.0); ed.project.set_keyframe(ov.id, 2.5, x=0.8, scale=0.6); ed.after_change(); pump()
+out['keyframes'] = len(ov.keyframes)
+# Inspector: speed of the selected clip.
+tl.select(ed.project.clips[1]); pump()
+spin = [w for w in ed.inspector.widget().findChildren(veu.QDoubleSpinBox)][0]
+spin.setValue(2.0); pump()
+out['speed'] = ed.project.clips[1].speed
+# Template.
+veu.popup = lambda menu, pos: None
+ed.apply_template(vp.BUILTIN_TEMPLATES['Яркое промо'], 'Яркое промо'); pump()
+out['template_transition'] = ed.project.clips[1].transition
+out['template_title'] = [t.text for t in ed.project.texts]
+# Context menu on a clip has the expected commands.
+menus = []
+veu.popup = lambda menu, pos: menus.append([a.text() for a in menu.actions()])
+QTest.mouseClick(tl, Qt.RightButton, Qt.NoModifier, QPoint(int(tl.x_of(0.3)), y)); pump()
+out['menu'] = menus[-1] if menus else []
+# Export with real FFmpeg; the result is published into the project.
+job = ed.export(); out['export_started'] = job is not None
+ed.wait_job(240000); pump(20)
+done = sorted(studio.core.workspace(pid).joinpath('processed').glob('*.mp4'))
 out['outputs'] = len(done)
 if done:
-    probe = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                            'stream=width,height:format=duration', '-of', 'json', str(done[-1])],
-                           capture_output=True, text=True, encoding='utf-8')
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration',
+                            '-of', 'json', str(done[-1])], capture_output=True, text=True, encoding='utf-8')
     info = json.loads(probe.stdout)
-    out['size'] = [info['streams'][0]['width'], info['streams'][0]['height']]
-    out['duration'] = float(info['format']['duration'])
+    video = [s for s in info['streams'] if s['codec_type'] == 'video'][0]
+    out['size'] = [video['width'], video['height']]
+    out['out_duration'] = float(info['format']['duration'])
+    out['audio'] = any(s['codec_type'] == 'audio' for s in info['streams'])
+    out['in_results'] = str(done[-1].resolve()) in [str(Path(p).resolve()) for p in studio.result_versions]
+out['expected_duration'] = ed.project.duration()
+# The montage is saved per project and comes back after switching.
+before = ed.project.to_dict()
+studio.projects.setCurrentIndex(studio.project_ids.index(other)); pump(10)
+out['other_empty'] = len(ed.project.clips) == 0
+studio.projects.setCurrentIndex(studio.project_ids.index(pid)); pump(10)
+out['restored'] = ed.project.to_dict() == before
 out['messages'] = [list(map(str, x)) for x in messages]
 studio.close(); pump()
 print('RESULT' + json.dumps(out, ensure_ascii=False), flush=True)
@@ -337,24 +406,42 @@ print('RESULT' + json.dumps(out, ensure_ascii=False), flush=True)
 
 class MontagePage(unittest.TestCase):
     @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'FFmpeg is not installed')
-    def test_assemble_button_joins_the_timeline(self):
+    def test_video_editor_in_the_real_window(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as media:
             env = dict(os.environ, AI_SMM_TEST_ROOT=home, QT_QPA_PLATFORM='offscreen',
                        AI_SMM_DISABLE_KEYRING='1', ANTHROPIC_API_KEY='', KIE_AI_API_KEY='')
             proc = subprocess.run([sys.executable, '-c', MONTAGE_SCRIPT, media], cwd=str(HERE), env=env,
-                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=400)
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=500)
         line = [l for l in proc.stdout.splitlines() if l.startswith('RESULT')]
         self.assertTrue(line, proc.stdout[-2000:] + proc.stderr[-4000:])
         out = json.loads(line[0][6:])
-        self.assertTrue(out['one_clip'])                  # fewer than two clips: explained, nothing started
-        self.assertEqual(len(out['messages']), 1)
-        self.assertTrue(out['started'])
-        self.assertEqual(out['outputs'], 1)
-        width, height = out['size']
-        self.assertAlmostEqual(width / height, 9 / 16, places=1)
-        self.assertGreater(out['duration'], 1.5)          # both one-second clips are in the result
-        self.assertEqual(out['engine_mode'], 1)           # no local image editor on this machine: Kie
-
+        self.assertEqual(out['editor'], 'VideoEditorWidget')
+        self.assertTrue(out['path'].endswith('montage.json'))
+        self.assertEqual(out['clips'], 2)
+        self.assertEqual(out['duration'], 4.0)
+        self.assertEqual(out['join_order'], ['клип 0.mp4', 'клип 1.mp4'])   # the chat «склей» uses the editor order
+        self.assertEqual(out['after_split'], [1.0, 1.0, 2.0])
+        self.assertAlmostEqual(out['trimmed'], 1.5, delta=0.1)               # edge dragged by 0.5 s
+        self.assertTrue(out['first_after_move'])
+        self.assertTrue(out['undo'])
+        self.assertTrue(out['redo'])
+        self.assertEqual(out['text'], 'Доставка за час')
+        self.assertGreater(out['text_y'], 0.4)                               # dragged down in the preview
+        self.assertEqual(out['keyframes'], 2)
+        self.assertEqual(out['speed'], 2.0)
+        self.assertEqual(out['template_transition'], 'slideleft')
+        self.assertIn('Скидки недели', out['template_title'])
+        self.assertIn('Разрезать здесь', out['menu'])
+        self.assertIn('Удалить', out['menu'])
+        self.assertTrue(out['export_started'])
+        self.assertEqual(out['outputs'], 1, out['messages'])
+        self.assertEqual(out['size'], [1080, 1920])
+        self.assertAlmostEqual(out['out_duration'], out['expected_duration'], delta=0.2)
+        self.assertTrue(out['audio'])
+        self.assertTrue(out['in_results'])
+        self.assertTrue(out['other_empty'])
+        self.assertTrue(out['restored'])
+        self.assertEqual(out['messages'], [])
 
 if __name__ == '__main__':
     unittest.main()
