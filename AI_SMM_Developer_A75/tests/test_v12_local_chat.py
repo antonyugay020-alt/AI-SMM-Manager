@@ -20,8 +20,8 @@ import ollama_resilience as orz  # noqa: E402
 
 class ChatModelSetting(unittest.TestCase):
     def test_default_saved_and_env(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(lc.chat_model({}, root=tmp), 'qwen3:8b')
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lc, '_installed_names', return_value=None):
+            self.assertEqual(lc.chat_model({}, root=tmp), lc.DEFAULT_MODEL)
             lc.set_chat_model('gpt-oss:20b', root=tmp)
             self.assertEqual(lc.chat_model({}, root=tmp), 'gpt-oss:20b')
             self.assertEqual(lc.chat_model({'AI_SMM_LOCAL_DIALOGUE_MODEL': 'gemma3:4b'}, root=tmp), 'gemma3:4b')
@@ -34,10 +34,12 @@ class ChatModelSetting(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lc.chat_model({'AI_SMM_LOCAL_DIALOGUE_MODEL': 'anthropic/claude-sonnet-5-5'}, root=tmp)
             Path(tmp, lc.SETTINGS_FILE).write_text('{"model": "openai/gpt-5"}', encoding='utf-8')
-            self.assertEqual(lc.chat_model({}, root=tmp), 'qwen3:8b')
+            with mock.patch.object(lc, '_installed_names', return_value=None):
+                self.assertEqual(lc.chat_model({}, root=tmp), lc.DEFAULT_MODEL)
 
     def test_candidates_are_local_and_fit_the_ram(self):
-        self.assertEqual(lc.CANDIDATES[0]['model'], 'qwen3:8b')
+        self.assertEqual(lc.CANDIDATES[0]['model'], lc.DEFAULT_MODEL)
+        self.assertIn('gemma-4-E4B', lc.DEFAULT_MODEL)
         for cand in lc.CANDIDATES:
             self.assertTrue(lc._is_local(cand['model']))
             self.assertLess(cand['size_gb'], 20)
@@ -168,8 +170,8 @@ class ChatModelPicker(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'AI_SMM_TEST_ROOT': tmp}):
             os.environ.pop('AI_SMM_LOCAL_DIALOGUE_MODEL', None)
             button = ai_mode_panel.make_button(studio)
-            gemma = lc.CANDIDATES[1]
-            with mock.patch.object(cb, 'installed', return_value={'qwen3:8b', gemma['model'] + ':latest'}), \
+            gemma = lc.CANDIDATES[1]  # Qwen3 8B since 1.2-rc3: a non-default installed model
+            with mock.patch.object(cb, 'installed', return_value={'qwen3:8b', lc.DEFAULT_MODEL + ':latest'}), \
                     mock.patch.object(QInputDialog, 'getItem',
                                       side_effect=lambda *a, **k: (a[3][1], True)):
                 button.choose_chat_model()
@@ -189,6 +191,7 @@ class MisconfiguredChatModel(unittest.TestCase):
         db = sqlite3.connect(':memory:')
         ac.set_cloud_consent(db, 'p1', True)
         env = {'AI_SMM_LOCAL_DIALOGUE_MODEL': 'openai/gpt-5'}
+        lc._INSTALLED_CACHE.update(names={'qwen3:8b'}, at=__import__('time').monotonic())
         self.assertEqual(cdt.default_central_model(env), 'qwen3:8b')
         with mock.patch.object(ac, 'anthropic_key_present', return_value=True), \
                 mock.patch('claude_route.claude_route', return_value='kie'), \

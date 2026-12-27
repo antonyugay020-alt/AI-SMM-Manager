@@ -47,11 +47,11 @@ def default_central_model(env=None):
     # rc16, owner decision 24.12.2026: without an explicit opt-in the chat never
     # goes to OpenAI. Local mode and the time before cloud consent use Ollama
     # (an OpenAI key saved for the photo editor had been billed for GPT-5 chat).
-    from local_chat import DEFAULT_MODEL, chat_model
+    from local_chat import chat_model, default_model
     try:
         return chat_model(env)
     except ValueError:  # misconfigured: stay local; the transport refuses it explicitly
-        return DEFAULT_MODEL
+        return default_model()
 
 
 def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=None):

@@ -88,8 +88,11 @@ class SemanticDialogueTests(unittest.TestCase):
         self.assertIn('Original body',calls[-1]['messages'][-1]['content'])
     def test_model_contract_correction_bounded_without_lexical_fallback(self):
         with patch('ollama_resilience.request_chat',return_value={'message':{'content':'invalid'}}) as model:
-            with self.assertRaises(ValueError):understand_dialogue('создай стратегию и контент-план',self.snapshot,model='fixture')
+            plan=understand_dialogue('создай стратегию и контент-план',self.snapshot,model='fixture')
             self.assertEqual(model.call_count,2)
+        # 1.2-rc3: no lexical fallback — the host asks the user instead of guessing.
+        self.assertEqual(plan.action['operation'],'clarify')
+        self.assertEqual(plan.normalizations[-1]['basis'],'invalid_plan_asks_user')
     def test_model_outage_propagates_without_side_effects(self):
         with patch('ollama_resilience.request_chat',side_effect=RuntimeError('Offline')):
             with self.assertRaisesRegex(RuntimeError,'Offline'):understand_dialogue('сделай',self.snapshot,model='fixture')

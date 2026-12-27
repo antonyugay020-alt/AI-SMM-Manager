@@ -80,8 +80,11 @@ class ActionContractTests(unittest.TestCase):
         self.assertEqual([m for m in calls[0]['messages'] if m['role']=='user'],[m for m in calls[1]['messages'] if m['role']=='user'])
     def test_bounded_repair_never_invents_intent_after_two_invalid_answers(self):
         with patch('ollama_resilience.request_chat',return_value={'message':{'content':json.dumps(decision('revise_saved'))}}) as transport:
-            with self.assertRaises(ValueError):understand_dialogue('Unchanged task',state(),model='fixture')
+            plan=understand_dialogue('Unchanged task',state(),model='fixture')
+        # 1.2-rc3: still bounded to two answers and still no invented intent: the host only asks.
         self.assertEqual(transport.call_count,2)
+        self.assertEqual(plan.action['operation'],'clarify');self.assertEqual(plan.action['target_ids'],[])
+        self.assertEqual(plan.normalizations[-1]['basis'],'invalid_plan_asks_user')
     def test_received_first_model_response_is_accepted_without_second_call(self):
         data=json.loads((Path(__file__).parent/'r87_received_action.json').read_text())
         raw=json.loads(data['responses'][0]['message']['content'])

@@ -33,8 +33,10 @@ class NoOpenAIWithoutOptIn(unittest.TestCase):
 
     def test_default_chat_model_is_local(self):
         import central_dialogue_transport as cdt
-        self.assertEqual(cdt.default_central_model({}), 'qwen3:8b')
-        self.assertEqual(cdt.default_central_model({'OPENAI_API_KEY': 'sk-test'}), 'qwen3:8b')
+        from local_chat import default_model
+        self.assertEqual(cdt.default_central_model({}), default_model())
+        self.assertEqual(cdt.default_central_model({'OPENAI_API_KEY': 'sk-test'}), default_model())
+        self.assertFalse(default_model().startswith(('openai/', 'anthropic/', 'kie/')))
 
     def test_openai_text_call_is_blocked_without_opt_in(self):
         import urllib.request
