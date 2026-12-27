@@ -619,7 +619,19 @@ def review_dimension(request, draft, context, check, model, *, report=None,
             'quality_controls — отдельные вымышленные задания, не источники для текста. '
             'Для каждого верни boolean: выполняет ли candidate task по source_points. '
             'Призыв уточнить не выполняет содержательную задачу при достаточных исходных данных.')
+    # «Запуск проекта» steps build on earlier documents (strategy, plan, content plan). The reviewer
+    # sees them too, so «the content plan was not attached» is no longer a false remark.
+    basis = [{'kind': d.get('kind'), 'title': d.get('title'), 'content': str(d.get('content', ''))[:6000]}
+             for d in (context.get('existing_documents') or [])
+             if isinstance(d, dict) and d.get('authority') == 'derived_project_document_not_factual_evidence']
+    if basis and check in ('requirements', 'completeness'):
+        system += ('\nbasis_documents — ранее созданные документы проекта, на которые опирается этот шаг '
+                   '(например, контент-план для задач на съёмки). Они приложены: не пиши, что их нет. '
+                   'Это не подтверждённые факты о бизнесе.')
+    else:
+        basis = []
     user = json.dumps({'original_request': str(request), 'verified_sources': evidence,
+                       'basis_documents': basis,
                        'draft_to_review': review_body, 'review_dimension': check,
                        'review_evidence':contract.evidence_payload(),
                        'review_signature':contract.signature,

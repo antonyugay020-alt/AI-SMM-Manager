@@ -380,9 +380,28 @@ def is_generative_video_clause(clause) -> bool:
     return False
 
 
+def _generative_range(clause):
+    """«с 5-й по 12-ю секунду» → (5, 12); «первые 3 секунды», «первую секунду» → (0, 3), (0, 1)."""
+    s = clause.casefold()
+    m = re.search(r'(?:с|от)\s*' + _NUM + r'[\w-]*\s*(?:с|сек\w*)?\s*(?:по|до)\s*' + _NUM, s)
+    if m and _seconds_value(m.group(1)) < _seconds_value(m.group(2)):
+        return _seconds_value(m.group(1)), _seconds_value(m.group(2))
+    m = re.search(r'перв\w*\s+' + _NUM + r'\s*(?:с\b|сек)', s)
+    if m and _seconds_value(m.group(1)) > 0:
+        return 0.0, _seconds_value(m.group(1))
+    m = re.search(r'перв\w*\s+(?:(' + '|'.join(_WORD_NUMBERS) + r')\s+)?секунд', s)
+    if m:
+        return 0.0, float(_WORD_NUMBERS.get(m.group(1) or '', 1))
+    return None
+
+
 def _generative_from(clause):
     s = clause.casefold()
     step = MediaStep(tool='video_generative', prompt=clause.strip(' ,.'))
+    first = _generative_range(clause)
+    if first is not None and first[0] == 0 and re.search(r'перв', s):
+        step.start, step.end = first
+        return step
     m = re.search(r'(?:с|от)\s*' + _NUM + r'[\w-]*\s*(?:с|сек\w*)?\s*(?:по|до)\s*' + _NUM, s)
     if m and _seconds_value(m.group(1)) < _seconds_value(m.group(2)):
         step.start, step.end = _seconds_value(m.group(1)), _seconds_value(m.group(2))
@@ -457,8 +476,43 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
     if plan is not None:
         if kind == 'video':
             _correct_trim(plan, text)
+            _correct_generative(plan, text)
+            if not plan.steps:
+                return fallback_video_plan(text)
         return plan
     return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
+
+
+def _correct_generative(plan, text):
+    """The owner's words decide whether a paid Kie step is wanted and on which seconds.
+
+    Owner run 1.2-rc3: the chat model sent «сделай 9:16» to the paid video edit (Kling) instead of the
+    local crop, and «первые 3 секунды … в стиле акварели» came back without the 3-second range.
+    """
+    generative = [c for c in clauses(text) if is_generative_video_clause(c)]
+    fixed = []
+    for step in plan.steps:
+        if step.tool != 'video_generative':
+            fixed.append(step)
+            continue
+        local = [s for s in fallback_video_plan(step.prompt).steps if s.tool != 'video_generative']
+        if not generative or (local and not is_generative_video_clause(step.prompt)):
+            # Nothing asks to add, remove or restyle (or this step is plainly a local one, like
+            # «сделать вертикальным»): do it locally and for free.
+            if not local:
+                plan.unparsed.append(step.prompt)
+            for item in local:
+                if item.tool in ('video_trim', 'video_crop', 'video_speed', 'video_upscale') and \
+                        any(f.tool == item.tool for f in fixed + plan.steps if f is not step):
+                    continue
+                fixed.append(item)
+            continue
+        if step.end is None:
+            said = next((r for c in generative for r in [_generative_range(c)] if r is not None), None)
+            if said is not None and step.start in (None, said[0]):
+                step.start, step.end = said
+        fixed.append(step)
+    plan.steps = fixed
 
 
 def _correct_trim(plan, text):
