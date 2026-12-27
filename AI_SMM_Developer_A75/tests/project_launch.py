@@ -127,6 +127,34 @@ class LaunchStep:
     message: str
 
 
+# 1.2-rc4: each launch step builds on the documents made before it (owner run 1.2-rc3: the shooting
+# tasks were written without the content plan, and the reviewers rightly said so).
+STEP_BASIS = {'plans': ('strategy',), 'calendar': ('strategy', 'plans'), 'tasks': ('calendar', 'plans')}
+BASIS_CHARS = 14000
+
+
+def step_for_request(request):
+    value = str(request or '')
+    return next((key for key, _title, _kind, message in STEPS if value.startswith(message)), None)
+
+
+def launch_basis(db, project_id, request):
+    """Earlier launch documents for a launch step, as derived (not factual) context for the author."""
+    key = step_for_request(request)
+    out = []
+    for kind in STEP_BASIS.get(key, ()):
+        row = db.execute('SELECT id,title,content FROM manager_documents WHERE project_id=? AND kind=? '
+                         "AND content<>'' AND title<>? ORDER BY updated_at DESC LIMIT 1",
+                         (project_id, kind, TASKS_DOCUMENT_TITLE)).fetchone()
+        if row is None:
+            continue
+        content = row[2] if len(row[2]) <= BASIS_CHARS else row[2][:BASIS_CHARS] + '\n…'
+        out.append({'kind': kind, 'title': row[1], 'content': content, 'document_id': row[0],
+                    'authority': 'derived_project_document_not_factual_evidence',
+                    'use': 'Основа этого шага запуска: опирайся на этот документ (посты, этапы, сроки).'})
+    return out
+
+
 def chat_line(text):
     """A saved launch-step message, shown short when the chat history is loaded again."""
     value = str(text or '')
