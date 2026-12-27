@@ -257,7 +257,8 @@ class StudioViewsTests(unittest.TestCase):
             'strategy': ['Ментальная карта', 'Цели и KPI', 'Графики'],
             'plans': ['Таблица этапов', 'Диаграмма Ганта'],
             'calendar': ['Календарь', 'Сетка постов', 'Таблица постов', 'Раскадровка'],
-            'tasks': ['Доска задач', 'Календарь сроков'],
+            # 1.3: tasks with dates also get the timeline (generic views after the kind's own).
+            'tasks': ['Доска задач', 'Календарь сроков', 'Диаграмма Ганта'],
             'analytics': ['Графики']})
         widgets = out['widgets']
         self.assertEqual(widgets['Доска задач'], 'TaskBoard')

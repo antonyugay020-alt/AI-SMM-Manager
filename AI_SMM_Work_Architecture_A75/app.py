@@ -1573,6 +1573,9 @@ class Studio(QMainWindow):
         self.section_hint = QLabel('Стратегии, планы, контент-планы и задачи сохраняются внутри проекта.')
         self.section_hint.setWordWrap(True)
         mp.addWidget(self.section_hint)
+        # 1.3: the window heading already names the section; no second title, no technical hint.
+        self.section_title.hide()
+        self.section_hint.hide()
         self.document_list = DocumentDragList()
         self.document_list.setDragEnabled(True)
         self.document_list.setDragDropMode(QAbstractItemView.DragOnly)
@@ -1582,7 +1585,7 @@ class Studio(QMainWindow):
         self.document_list.currentRowChanged.connect(self.open_document)
         self.document_split = QSplitter(Qt.Horizontal)
         self.document_split.setChildrenCollapsible(False)
-        self.document_list.setMinimumWidth(180)
+        self.document_list.setMinimumWidth(140)
         self.document_split.addWidget(self.document_list)
         doc_buttons = QHBoxLayout()
         new_doc = QPushButton('+ Создать')
@@ -1620,17 +1623,24 @@ class Studio(QMainWindow):
         self.document_detail_layout.addWidget(self.document_title)
         from document_links_ui import LinkedDocuments
         self.linked_docs = LinkedDocuments(self, doc_buttons_more, self.document_detail_layout)
+        # 1.3: one short row — Создать, Сохранить, Доработать and «⋯ Ещё» with everything else.
+        from document_toolbar import MoreMenu
+        self.document_more = MoreMenu(doc_buttons, [], self.document_detail)
+        doc_buttons.removeWidget(export_btn)
+        self.document_more.add(export_btn)
+        self.document_more.take_layout(doc_buttons_more)
         from review_remarks import RemarksBar
         self.remarks_bar = RemarksBar(self, self.document_detail_layout)
         self.document_editor = QTextEdit()
         self.document_editor.setPlaceholderText('План, стратегия, этапы, KPI, схема Mermaid или другой рабочий материал…')
         self.document_views = QTabWidget()
-        self.document_views.addTab(self.document_editor, 'Редактировать Markdown')
+        # 1.3: a document opens in its finished look; «Текст» is for editing.
         self.document_preview = QTextEdit()
         self.document_preview.setReadOnly(True)
         self.document_preview.setStyleSheet('QTextEdit { background:#ffffff; color:#17222d; padding:12px; }')
-        self.document_preview.setPlaceholderText('Предпросмотр документа появится здесь.')
-        self.document_views.addTab(self.document_preview, 'Документ · просмотр')
+        self.document_preview.setPlaceholderText('Документ пуст. Откройте «Текст», чтобы написать его.')
+        self.document_views.addTab(self.document_preview, 'Документ')
+        self.document_views.addTab(self.document_editor, 'Текст')
         self.document_editor.textChanged.connect(self.refresh_document_preview)
         self.diagram_view = QGraphicsView()
         self.diagram_view.setRenderHint(QPainter.Antialiasing)
@@ -1639,14 +1649,18 @@ class Studio(QMainWindow):
         self.document_table = QTableWidget()
         self.document_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.document_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.document_views.addTab(self.document_table, 'Таблица данных')
+        self.document_views.addTab(self.document_table, 'Таблицы')
         self.document_views.currentChanged.connect(self.refresh_document_diagram)
         self.document_views.currentChanged.connect(self.refresh_document_preview)
         from document_views import DocumentViews
         self.kind_views = DocumentViews(self, self.document_views, self.document_views.count())
+        from document_viewbar import ViewBar
+        self.view_bar = ViewBar(self.document_views, extra=self.kind_views.export_button)
+        self.kind_views.on_change.append(self.view_bar.refresh)
+        self.document_detail_layout.addWidget(self.view_bar)
         self.document_detail_layout.addWidget(self.document_views, 1)
         self.document_split.addWidget(self.document_detail)
-        self.document_split.setSizes([230, 850])
+        self.document_split.setSizes([170, 910])
         mp.addWidget(self.document_split, 1)
         self.section_stack.addWidget(self.manager_page)
         self.dashboard = QWidget()
@@ -1708,14 +1722,17 @@ class Studio(QMainWindow):
         chat_l = QVBoxLayout(chat_area)
         chat_l.setContentsMargins(8, 8, 8, 8)
         header = QHBoxLayout()
-        header.addWidget(QLabel('AI-МЕНЕДЖЕР · задания и диалог'))
-        self.ai_status = QLabel('Готов')
-        header.addStretch()
-        header.addWidget(self.ai_status)
+        chat_title = QLabel('AI-менеджер')
+        chat_title.setStyleSheet('font-weight:700;')
+        header.addWidget(chat_title)
+        from chat_panel_ui import ElidedLabel
+        self.ai_status = ElidedLabel('Готов')
+        self.ai_status.setObjectName('muted')
+        header.addWidget(self.ai_status, 1)
         from ai_mode_panel import make_button as make_ai_mode_button
         self.ai_mode=make_ai_mode_button(self)
         header.addWidget(self.ai_mode)
-        self.report_button=QPushButton('Собрать отчёт')
+        self.report_button=QPushButton('Отчёт')
         self.report_button.setToolTip('Один ZIP: задания, контент, проверки, ошибки и логи выбранного проекта')
         self.report_button.clicked.connect(self.export_support_report)
         header.addWidget(self.report_button)
@@ -1735,21 +1752,23 @@ class Studio(QMainWindow):
         self.log_toggle.clicked.connect(self.toggle_technical_log)
         chat_l.addWidget(self.log_toggle)
         chat_l.addWidget(self.technical_log, 1)
-        chat_l.addWidget(QLabel('ЗАДАНИЕ ДЛЯ AI'))
         self.message = TaskComposer()
-        self.message.setPlaceholderText('Опишите задачу подробно…\nShift+Enter — новая строка, Enter — отправить')
+        self.message.setPlaceholderText('Напишите AI-менеджеру: поручение или вопрос…\n'
+                                        'Enter — отправить, Shift+Enter — новая строка')
         self.message.setMinimumHeight(110)
         self.message.setMaximumHeight(230)
         self.message.submitted.connect(self.send_message)
         chat_l.addWidget(self.message)
         command = QHBoxLayout()
-        send = QPushButton('➤ Отправить задание')
+        send = QPushButton('➤ Отправить')
+        send.setToolTip('Отправить сообщение (Enter)')
         send.setObjectName('accentButton')
         send.clicked.connect(self.send_message)
         self.send_button = send
         command.addWidget(send, 1)
-        batch = QPushButton('Обработать выбранные')
-        batch.setToolTip('Выделите несколько исходников через Ctrl/Shift и введите команду')
+        batch = QPushButton('Пакетом')
+        batch.setToolTip('Применить команду сразу к нескольким исходникам:\n'
+                         'выделите их в списке материалов через Ctrl или Shift, напишите команду и нажмите эту кнопку')
         batch.clicked.connect(self.start_batch)
         command.addWidget(batch)
         mic = QPushButton('🎤')
@@ -1850,8 +1869,7 @@ class Studio(QMainWindow):
                   'tasks':'Задачи', 'analytics':'Аналитика'}
         self.section_stack.setCurrentIndex(1)
         self.section_title.setText(labels.get(key, 'Проект'))
-        self.section_hint.setText('Документы сохраняются в проекте. AI-чат открывается кнопкой справа. '
-                                  'Схемы Mermaid пока хранятся как редактируемый текст.')
+        self.section_hint.setText('')
         self.load_manager_documents()
         self.heading.setText(labels.get(key, 'Рабочее пространство'))
         self.highlight_navigation(key)
@@ -2140,7 +2158,8 @@ class Studio(QMainWindow):
                 if not file.is_file() or file.suffix.lower() not in allowed or str(file) in seen:continue
                 seen.add(str(file))
                 review=self.media_review_status(str(file))
-                item=QListWidgetItem(file.name+'\n'+review)
+                from media_names import friendly_name
+                item=QListWidgetItem(friendly_name(file)+'\n'+review)
                 item.setData(Qt.UserRole,str(file))
                 if file.suffix.lower() in ('.png','.jpg','.jpeg','.webp'):
                     pix=QPixmap(str(file))
@@ -2412,9 +2431,13 @@ class Studio(QMainWindow):
         stale=linked.stale_child_ids(self.current_project) if linked and self.current_project else set()
         if self.current_project:
             kind = None if self.active_section == 'overview' else self.active_section
+            try:project_name = self.core.data.project_name(self.current_project)
+            except ValueError:project_name = ''
             for doc_id, title, doc_kind, _ in self.core.data.documents(self.current_project,kind=kind):
                 self.document_ids.append(doc_id)
-                item = QListWidgetItem(('⚠ ' if doc_id in stale else '')+title)
+                from document_toolbar import short_title
+                item = QListWidgetItem(('⚠ ' if doc_id in stale else '')+short_title(title,project_name))
+                item.setToolTip(title)
                 item.setData(Qt.UserRole, doc_id)
                 self.document_list.addItem(item)
         self.document_list.blockSignals(False)
@@ -2455,6 +2478,10 @@ class Studio(QMainWindow):
         if remarks_bar is not None:remarks_bar.refresh(self.active_document_id)
         views=getattr(self,'kind_views',None)
         if views is not None:views.set_document(record[0] if record else None)
+        # 1.3: open in the finished look; an empty (new) document opens for writing.
+        if hasattr(self,'document_views'):
+            empty=not (doc and doc[1].strip())
+            self.document_views.setCurrentWidget(self.document_editor if empty else self.document_preview)
 
     def create_manager_document(self):
         if not self.current_project:
@@ -2818,8 +2845,9 @@ class Studio(QMainWindow):
             return False
         try:
             png=None
-            if (doc_id==self.active_document_id and
-                    self.document_views.currentIndex()==1):
+            views=self.document_views
+            if (doc_id==self.active_document_id and hasattr(views,'currentWidget') and
+                    views.currentWidget() is getattr(self,'diagram_view',None)):
                 scene=self.diagram_view.scene()
                 if scene is not None and scene.items():
                     png=render_diagram_png_bytes(scene)
@@ -3032,6 +3060,9 @@ class Studio(QMainWindow):
                 self.result_list.addItem(self.workspace_item(path))
         if self.result_versions: self.result_list.setCurrentRow(0)
         for role, content, created_at in view.messages:
+            if role == 'user':
+                from project_launch import chat_line
+                content = chat_line(content)
             self.append_chat('Вы' if role == 'user' else 'AI', content, created_at)
         # Restore the selected project's own workspace, never another project's content.
         self._switching_project = False
@@ -3099,7 +3130,8 @@ class Studio(QMainWindow):
             self.video_editor.add_files(paths)
 
     def workspace_item(self, path):
-        item = QListWidgetItem(Path(path).name)
+        from media_names import friendly_name
+        item = QListWidgetItem(friendly_name(path))
         if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
             pix = QPixmap(str(path))
             if not pix.isNull():
@@ -4099,7 +4131,8 @@ class Studio(QMainWindow):
 
     def add_result_version(self, path):
         self.result_versions.insert(0, str(path))
-        self.result_list.insertItem(0, Path(path).name)
+        from media_names import friendly_name
+        self.result_list.insertItem(0, friendly_name(path))
         self.result_list.setCurrentRow(0)
 
     def generation_done(self,path):
@@ -4634,7 +4667,11 @@ class Studio(QMainWindow):
             self.ai_status.setText('Не удалось сохранить новое задание')
             self.append_chat('Система','Исходное поручение не принято: '+str(exc))
             return
-        self.append_chat('Вы',msg);self.message.clear()
+        # 1.3: a «Запуск проекта» step is shown as one short line instead of its long instruction.
+        shown=getattr(self,'_chat_display_override',None)
+        if shown is None:self.append_chat('Вы',msg)
+        elif shown:self.append_chat('Вы',shown)
+        self.message.clear()
         self.task_project_id=self.current_project
         self.task_instruction=msg
         self.task_revision_id=None

@@ -127,6 +127,15 @@ class LaunchStep:
     message: str
 
 
+def chat_line(text):
+    """A saved launch-step message, shown short when the chat history is loaded again."""
+    value = str(text or '')
+    for _key, title, _kind, message in STEPS:
+        if value.startswith(message):
+            return f'🚀 Запуск проекта: {title}'
+    return value
+
+
 def build_steps(keys, wishes=''):
     chosen = [s for s in STEPS if s[0] in set(keys or ())]
     extra = ' '.join(str(wishes or '').split())
@@ -389,10 +398,13 @@ class ProjectLauncher:
         previous = getattr(studio, 'task_dialogue_turn_id', None)
         self._sending = True
         studio.message.setPlainText(step.message)
+        # 1.3: the chat shows one short line, not the long instruction the program writes.
+        studio._chat_display_override = f'🚀 Запуск проекта, шаг {self.index + 1} из {len(self.steps)}: {step.title}'
         try:
             studio.send_message()
         finally:
             self._sending = False
+            studio._chat_display_override = None
         turn = getattr(studio, 'task_dialogue_turn_id', None)
         if turn and turn != previous:
             self.turn_id = turn
