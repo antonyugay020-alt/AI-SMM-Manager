@@ -13,6 +13,8 @@ from pathlib import Path
 from uuid import uuid4
 from durable_json import atomic_write_json
 
+from local_chat import CHAT_NUM_CTX
+
 OPERATIONS=('respond','clarify','inspect','cancel_pending','create_bundle','create_text','revise_saved','resume',
             'answer_clarification','open_document','rename_document','project_control','image_edit','video_trim','video_edit','research')
 KINDS=('none','bundle','strategy','calendar','plans','tasks','analytics')
@@ -406,10 +408,33 @@ def clarify_after_invalid_plan(contract,*errors):
          'errors':[str(e)[:300] for e in errors]},))
 
 
+def launch_step_plan(contract,message):
+    """A «Запуск проекта» step: the program wrote the text, so the action is known without the chat
+    model (owner run 1.2-rc5: the first, cold chat-model call timed out and the whole launch stopped)."""
+    from launch_steps import STEPS,step_for_request
+    key=step_for_request(message)
+    if key is None or 'create_text' not in contract.available_operations():return None
+    kind=next(k for step_key,_t,k,_m in STEPS if step_key==key)
+    value={'operation':'create_text','artifact_kind':kind,'target_ids':[],'source_id':'current','message_ids':[],
+        'reply':'','reason':'Программа: шаг «Запуска проекта», действие известно заранее.',
+        'include_current_instruction':True,'new_title':'','control_scope':'none','use_reference':False,
+        'start':None,'end':None,'offset':0,'length':1,'schedule':None,'requested_media':False,
+        'reuse_structure':False,'media_steps':[]}
+    try:plan=contract.validate(value)
+    except (ValueError,TypeError,KeyError):return None
+    import dataclasses
+    return dataclasses.replace(plan,normalizations=tuple(plan.normalizations)+(
+        {'field':'operation','from':'chat_model','to':['create_text',kind],'basis':'project_launch_step'},))
+
+
 def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     from media_commands import PROMPT_RULE
     from central_dialogue_transport import request_central_dialogue
     contract=DialogueContract(message,snapshot,turn_id)
+    launch=launch_step_plan(contract,message)
+    if launch is not None:
+        if report:report('launch_step_without_chat_model',kind=launch.action['artifact_kind'])
+        return launch
     system=('Ты AI-менеджер обычного рабочего диалога. Понимай смысл реплики и её связь с проектом, '
         'предыдущими сообщениями, вопросами и выбранными материалами. Пользователь не обязан называть команды '
         'или пользоваться особыми словами. Не классифицируй по форме вопроса/повеления или отдельному глаголу. '
@@ -449,7 +474,7 @@ def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     for step in range(5):
         if sum(len(m['content']) for m in messages)>90000:raise ValueError('Контекст диалога превышает доступный объём; требуется сужение чтения')
         response=request_central_dialogue({'model':model,'stream':False,'think':False,'format':contract.schema(),
-            'messages':messages,'options':{'num_ctx':32768,'temperature':0}},
+            'messages':messages,'options':{'num_ctx':CHAT_NUM_CTX,'temperature':0}},
             stage='AI: понимание диалога и выбор действия',timeout=180,attempts=1,report=report)
         raw=response.get('message',{}).get('content','')
         try:plan=contract.validate(json.loads(raw))

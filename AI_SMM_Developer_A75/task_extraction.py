@@ -81,9 +81,11 @@ def extract_task_card(message, project, *, model, rules=(), timeout=120, report=
         response = call_text(model, messages, timeout=timeout, response_format='json_object')
     else:
         from ollama_resilience import request_chat
-        response = request_chat({'model': model, 'stream': False, 'think': False, 'format': 'json',
-                                 'messages': messages, 'options': {'temperature': 0}},
-                                stage='AI: выделение заданий и требований', timeout=timeout,
+        from local_chat import call_timeout, local_payload
+        # The same settings as the dialogue call: Ollama keeps one loaded copy (1.2-rc5 owner run).
+        response = request_chat(local_payload({'model': model, 'stream': False, 'think': False, 'format': 'json',
+                                               'messages': messages, 'options': {'temperature': 0}}),
+                                stage='AI: выделение заданий и требований', timeout=call_timeout(model, timeout),
                                 attempts=1, report=report)
     card = validate_card(_parse((response.get('message') or {}).get('content', '')))
     known = {str(r).casefold() for r in rules}

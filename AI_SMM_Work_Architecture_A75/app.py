@@ -1777,6 +1777,9 @@ class Studio(QMainWindow):
         command.addWidget(talk)
         from voice_ui import attach_voice
         self.voice = attach_voice(self, mic, talk, voices_dir=ROOT/'voices')
+        # 1.2-rc5: load the local chat model in the background, so the first message is not a cold start.
+        from local_chat import warm_up_in_background
+        warm_up_in_background()
         chat_l.addLayout(command)
         horizontal.addWidget(workspace)
         horizontal.addWidget(chat_area)

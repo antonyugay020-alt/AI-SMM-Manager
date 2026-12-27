@@ -113,3 +113,77 @@ class LaunchStepsBuildOnEarlierDocuments(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ChatModelStaysLoaded(unittest.TestCase):
+    """Owner run 1.2-rc5: the first chat-model call timed out on a cold load and stopped the launch."""
+
+    def test_launch_step_needs_no_chat_model(self):
+        import dataclasses
+        import dialogue_runtime as D
+
+        @dataclasses.dataclass
+        class P:
+            action: dict
+            normalizations: tuple = ()
+
+        class Contract:
+            def available_operations(self):
+                return ['respond', 'clarify', 'create_text']
+
+            def validate(self, value):
+                return P(value)
+
+        message = L.build_steps(('calendar',), 'упор на доставку')[0].message
+        plan = D.launch_step_plan(Contract(), message)
+        self.assertEqual((plan.action['operation'], plan.action['artifact_kind']), ('create_text', 'calendar'))
+        self.assertEqual(plan.normalizations[-1]['basis'], 'project_launch_step')
+        self.assertIsNone(D.launch_step_plan(Contract(), 'Сделай контент-план на неделю'))
+
+    def test_understand_dialogue_skips_the_model_for_a_launch_step(self):
+        import dialogue_runtime as D
+        sentinel = object()
+        with mock.patch.object(D, 'launch_step_plan', return_value=sentinel), \
+                mock.patch.object(D, 'DialogueContract'), \
+                mock.patch('central_dialogue_transport.request_central_dialogue') as call:
+            self.assertIs(D.understand_dialogue('шаг', {}, model='m'), sentinel)
+        call.assert_not_called()
+
+    def test_same_settings_and_keep_alive(self):
+        import local_chat as C
+        payload = C.local_payload({'model': 'm', 'options': {'temperature': 0}})
+        self.assertEqual(payload['options'], {'temperature': 0, 'num_ctx': C.CHAT_NUM_CTX})
+        self.assertEqual(payload['keep_alive'], C.CHAT_KEEP_ALIVE)
+        source = (HERE / 'dialogue_runtime.py').read_text(encoding='utf-8')
+        self.assertIn("'num_ctx':CHAT_NUM_CTX", source)
+
+    def test_extraction_uses_the_chat_settings(self):
+        import task_extraction as T
+        seen = {}
+
+        def fake(payload, **kwargs):
+            seen.update(payload=payload, timeout=kwargs.get('timeout'))
+            return {'message': {'content': '{"tasks": [], "requirements": []}'}}
+
+        with mock.patch('ollama_resilience.request_chat', side_effect=fake), \
+                mock.patch('local_chat.is_loaded', return_value=True):
+            T.extract_task_card('привет', {}, model='hf.co/google/gemma')
+        import local_chat as C
+        self.assertEqual(seen['payload']['options']['num_ctx'], C.CHAT_NUM_CTX)
+        self.assertEqual(seen['payload']['keep_alive'], C.CHAT_KEEP_ALIVE)
+        self.assertEqual(seen['timeout'], 120)
+
+    def test_cold_model_gets_more_time(self):
+        import local_chat as C
+        with mock.patch.object(C, 'is_loaded', return_value=False):
+            self.assertEqual(C.call_timeout('m', 180), 180 + C.COLD_EXTRA_TIMEOUT)
+        with mock.patch.object(C, 'is_loaded', return_value=True):
+            self.assertEqual(C.call_timeout('m', 180), 180)
+
+    def test_warm_up_never_runs_in_tests_or_for_cloud(self):
+        import local_chat as C
+        with mock.patch.dict('os.environ', {'QT_QPA_PLATFORM': 'offscreen'}):
+            self.assertIsNone(C.warm_up_in_background('m'))
+        self.assertFalse(C.warm_up('anthropic/claude'))
+        source = (HERE / 'app.py').read_text(encoding='utf-8')
+        self.assertIn('warm_up_in_background()', source)
