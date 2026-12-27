@@ -532,6 +532,9 @@ class Session:
 
     # --- шаг
     def step(self, key, fn, *, needs=()):
+        only = getattr(self.args, 'only', None)
+        if only and key not in only:
+            return None  # developer run of chosen steps only (--only)
         missing = [n for n in needs if not self.state.get('ok', {}).get(n)]
         if missing:
             return self.results.write(key, 'skip', error='не выполнен шаг: ' + ', '.join(
@@ -1709,6 +1712,8 @@ def _session_cmd(args, run_dir, session):
         cmd.append('--chat-models')
     if args.chat_models_only:
         cmd.append('--chat-models-only')
+    if getattr(args, 'only', None):
+        cmd += ['--only', ','.join(sorted(args.only))]
     return cmd
 
 
@@ -1859,6 +1864,8 @@ def parse(argv=None):
     p.add_argument('--no-downloads', action='store_true', help='не скачивать LaMa и голос')
     p.add_argument('--chat-models', action='store_true', help='в конце сравнить локальные модели для чата')
     p.add_argument('--chat-models-only', action='store_true', help='только сравнить локальные модели для чата')
+    p.add_argument('--only', type=lambda v: set(filter(None, v.split(','))), default=None,
+                   help='только эти пункты через запятую (для разработчика), например launch,strategy')
     return p.parse_args(argv)
 
 

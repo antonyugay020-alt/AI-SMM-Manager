@@ -259,6 +259,30 @@ def route_text_intent(message, context, model='qwen3:8b', *, report=None):
     return checked
 
 
+def repair_author_root(raw):
+    """A finished draft with a different set of fields: keep the text exactly, drop the rest.
+
+    Owner run 1.2-rc6: Claude returned a whole 10 000-character content plan whose top-level fields did
+    not match {answer, content_contract}, and the launch stopped. The text is kept byte for byte; an
+    absent or unreadable truth policy becomes null, which is the strict factual mode.
+    """
+    import re as _re
+    text=_re.sub(r'^```(?:json)?\s*|\s*```$','',str(raw or '').strip(),flags=_re.I).strip()
+    try:value=json.loads(text,strict=False)
+    except ValueError:return None
+    for _ in range(2):
+        if isinstance(value,dict) and 'answer' not in value and len(value)==1:
+            inner=next(iter(value.values()))
+            if isinstance(inner,dict):value=inner
+    if not isinstance(value,dict) or not isinstance(value.get('answer'),str) or not value['answer'].strip():
+        return None
+    contract=value.get('content_contract')
+    valid=(isinstance(contract,dict) and contract.get('mode') in ('factual','fictional','hypothetical')
+           and set(contract)<={'mode','permission_quote'}
+           and all(isinstance(v,str) for v in contract.values()))
+    return {'answer':value['answer'],'content_contract':contract if valid else None}
+
+
 def write_requested_artifact(message,context,model='qwen3:8b',*,report=None):
     """Author for an already resolved semantic action. No second intent router."""
     schema={'type':'object','additionalProperties':False,'required':['answer','content_contract'],
@@ -273,10 +297,18 @@ def write_requested_artifact(message,context,model='qwen3:8b',*,report=None):
         'Соблюдай точный состав, объём, язык и ограничения поручения. Не подменяй результат общим советом. '
         'content_contract описывает factual/fictional/hypothetical режим; вымысел разрешён только точной '
         'цитатой permission_quote из пользовательского задания. '+PUBLIC_COPY_FACT_POLICY)
-    response=request_chat({'model':model,'stream':False,'think':False,'format':schema,
-        'messages':[{'role':'system','content':instruction},{'role':'user','content':json.dumps(
-            {'request':message,'execution_context':context},ensure_ascii=False)}],
-        'options':{'num_ctx':32768,'temperature':0.3}},stage='создание порученного материала',timeout=300,attempts=1,report=report)
+    from ollama_resilience import StructuredResponseError
+    try:
+        response=request_chat({'model':model,'stream':False,'think':False,'format':schema,
+            'messages':[{'role':'system','content':instruction},{'role':'user','content':json.dumps(
+                {'request':message,'execution_context':context},ensure_ascii=False)}],
+            'options':{'num_ctx':32768,'temperature':0.3}},stage='создание порученного материала',timeout=300,attempts=1,report=report)
+    except StructuredResponseError as exc:
+        repaired=repair_author_root(exc.response_text)
+        if repaired is None:raise
+        if report:report('author_root_repaired',error=str(exc)[:300],
+                         content_contract='kept' if repaired['content_contract'] is not None else 'factual_default')
+        response={'message':{'content':json.dumps(repaired,ensure_ascii=False)}}
     value=json.loads(response.get('message',{}).get('content',''))
     if not isinstance(value,dict) or set(value)!={'answer','content_contract'}:raise ValueError('Автор не вернул материал по контракту')
     return validate_task_plan({**value,'action':'write','instruction':message,'start':None,'end':None})
