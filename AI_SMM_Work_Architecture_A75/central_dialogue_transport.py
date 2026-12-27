@@ -67,11 +67,14 @@ def request_central_dialogue(payload, *, stage, timeout=180, attempts=1, report=
         if report:
             report('central_local_dialogue', model=local, reason='local_mode' if mode == 'local' else 'casual_turn')
         from ollama_resilience import request_chat
-        return request_chat({**payload, 'model': local}, stage=stage,
-                            timeout=timeout, attempts=attempts, report=report)
+        from local_chat import call_timeout, local_payload
+        return request_chat(local_payload({**payload, 'model': local}), stage=stage,
+                            timeout=call_timeout(local, timeout), attempts=attempts, report=report)
     if not primary.startswith(_CLOUD_PREFIXES):
         from ollama_resilience import request_chat
-        return request_chat(payload, stage=stage, timeout=timeout, attempts=attempts, report=report)
+        from local_chat import call_timeout, local_payload
+        return request_chat(local_payload(payload), stage=stage, timeout=call_timeout(primary, timeout),
+                            attempts=attempts, report=report)
     from text_providers import call_text
     messages = list(payload['messages'])
     if primary.startswith('anthropic/') and isinstance(payload.get('format'), dict):

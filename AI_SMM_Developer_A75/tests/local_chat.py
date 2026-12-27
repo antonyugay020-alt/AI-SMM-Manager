@@ -62,6 +62,12 @@ def chat_model(environ=None, root=None) -> str:
 
 
 OLLAMA = 'http://127.0.0.1:11434'
+# 1.2-rc5 owner run: the dialogue call asked for num_ctx 32768 and the task extraction for the default,
+# so Ollama reloaded the model before almost every call (≈6.5 s each). Both now use the same settings,
+# and the model stays in memory between messages.
+CHAT_NUM_CTX = 32768
+CHAT_KEEP_ALIVE = '30m'
+COLD_EXTRA_TIMEOUT = 420  # a first load from disk took 80–180+ s on the owner's PC
 
 
 def installed_models():
@@ -107,3 +113,62 @@ def set_chat_model(name: str, root=None) -> Path:
     tmp.write_text(json.dumps({'model': name}, ensure_ascii=False), encoding='utf-8')
     os.replace(tmp, path)
     return path
+
+
+def chat_options(**extra):
+    return {'num_ctx': CHAT_NUM_CTX, 'temperature': 0, **extra}
+
+
+def local_payload(payload):
+    """The same memory size and keep-alive for every chat-model call, so Ollama keeps one copy loaded."""
+    options = dict(payload.get('options') or {})
+    options['num_ctx'] = CHAT_NUM_CTX
+    return {**payload, 'options': options, 'keep_alive': CHAT_KEEP_ALIVE}
+
+
+def is_loaded(model, *, timeout=2):
+    """True when Ollama already holds the model in memory (/api/ps); None when Ollama is unreachable."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(OLLAMA + '/api/ps', timeout=timeout) as response:
+            data = json.loads(response.read().decode('utf-8'))
+    except Exception:
+        return None
+    names = {str(m.get('name') or m.get('model') or '') for m in data.get('models') or []}
+    wanted = str(model or '')
+    return any(n == wanted or n.split(':')[0] == wanted.split(':')[0] for n in names)
+
+
+def call_timeout(model, base):
+    """More time for a call that first has to load the model from disk."""
+    return base if is_loaded(model) else base + COLD_EXTRA_TIMEOUT
+
+
+def warm_up(model=None, *, timeout=600):
+    """Load the chat model in the background (an empty generate request), with the chat settings."""
+    import json
+    import urllib.request
+    name = model or chat_model()
+    if not name or name.startswith(('openai/', 'anthropic/', 'kie/', 'deepinfra/')):
+        return False
+    body = json.dumps({'model': name, 'keep_alive': CHAT_KEEP_ALIVE,
+                       'options': {'num_ctx': CHAT_NUM_CTX}}).encode('utf-8')
+    request = urllib.request.Request(OLLAMA + '/api/generate', data=body,
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            response.read()
+        return True
+    except Exception:
+        return False
+
+
+def warm_up_in_background(model=None):
+    import os
+    import threading
+    if os.environ.get('QT_QPA_PLATFORM') == 'offscreen' or os.environ.get('AI_SMM_NO_WARMUP'):
+        return None
+    thread = threading.Thread(target=warm_up, args=(model,), name='chat-model-warm-up', daemon=True)
+    thread.start()
+    return thread

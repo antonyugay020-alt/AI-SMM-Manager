@@ -221,7 +221,7 @@ def compile_execution(db,plan,workspace):
                 'content':m['content'],'verified':True})
     # A «Запуск проекта» step builds on the documents of the earlier steps (strategy → plan →
     # content plan → shooting tasks). They are derived drafts, never proof of business facts.
-    from project_launch import launch_basis
+    from launch_steps import launch_basis
     context['existing_documents'].extend(launch_basis(db,plan.project_id,request))
     if op=='resume' and pending and pending.get('execution_kind'):
         if kind!=pending['execution_kind'] or a['schedule']!=pending.get('schedule') or a['requested_media']!=pending.get('requested_media'):
