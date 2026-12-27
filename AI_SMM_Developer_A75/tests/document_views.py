@@ -192,10 +192,18 @@ class EditableTable(QTableWidget):
         super().__init__(len(table.rows), len(table.header))
         self.table, self.on_change = table, on_change
         self.setHorizontalHeaderLabels(table.header)
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         for r, row in enumerate(table.rows):
             for c, value in enumerate(row):
                 self.setItem(r, c, QTableWidgetItem(value))
+        # 1.3: text columns get the room and wrap; short number columns stay narrow.
+        self.setWordWrap(True)
+        header = self.horizontalHeader()
+        for c in range(len(table.header)):
+            texts = [row[c] for row in table.rows if c < len(row)]
+            numeric = texts and all(len(t) <= 12 for t in texts)
+            header.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents if numeric
+                                        else QHeaderView.ResizeMode.Stretch)
+        self.resizeRowsToContents()
         self.itemChanged.connect(self._changed)
 
     def values(self):
@@ -388,6 +396,26 @@ def views_for(kind: str, text: str) -> list[str]:
     return plan
 
 
+def extra_views(kind: str, text: str, primary) -> list[str]:
+    """1.3: views any document gets when its text allows them, after the views of its kind:
+    a mind map from its headings, charts from numeric tables, a timeline from dated stages."""
+    out = []
+    if not text.strip():
+        return out
+    if 'mindmap' not in primary and len(dm.outline(text).children) >= 2:
+        out.append('mindmap')
+    if 'charts' not in primary and dm.chart_series(text):
+        out.append('charts')
+    if 'gantt' not in primary and len(dm.gantt(text)) >= 2:
+        out.append('gantt')
+    return out
+
+
+def all_views(kind: str, text: str) -> list[str]:
+    primary = views_for(kind, text)
+    return primary + extra_views(kind, text, primary)
+
+
 TITLES = {'mindmap': 'Ментальная карта', 'kpi': 'Цели и KPI', 'charts': 'Графики', 'stages': 'Таблица этапов',
           'gantt': 'Диаграмма Ганта', 'calendar': 'Календарь', 'grid': 'Сетка постов', 'posts': 'Таблица постов',
           'board': 'Доска задач', 'deadlines': 'Календарь сроков', 'storyboard': 'Раскадровка'}
@@ -408,11 +436,11 @@ class DocumentViews:
         self._timer.timeout.connect(self._text_settled)
         tabs.currentChanged.connect(self._tab_changed)
         studio.document_editor.textChanged.connect(self._timer.start)
-        export = QPushButton('Экспорт вида…')
+        export = QPushButton('⬇ Экспорт вида')
         export.setToolTip('Сохранить открытый вид: таблицу — в Excel, остальное — в PDF или PNG')
         export.clicked.connect(self.export_current)
-        tabs.setCornerWidget(export)
-        self.export_button = export
+        self.export_button = export  # 1.3: shown at the end of the view buttons (document_viewbar)
+        self.on_change = []          # called after the set of views changed
 
     # ------------------------------------------------------------- tabs
     def text(self):
@@ -436,7 +464,7 @@ class DocumentViews:
 
     def set_document(self, kind):
         """Called when a document is opened (kind may change)."""
-        keys = views_for(kind, self.text()) if kind else []
+        keys = all_views(kind, self.text()) if kind else []
         if keys != self.keys or kind != self.kind:
             current = self.tabs.currentIndex()
             while self.tabs.count() > self.fixed:
@@ -448,13 +476,15 @@ class DocumentViews:
                 self.tabs.addTab(QWidget(), TITLES[key])
             if current >= self.tabs.count():
                 self.tabs.setCurrentIndex(0)
+            for callback in self.on_change:
+                callback()
         self._dirty = set(self.keys)
         self._tab_changed(self.tabs.currentIndex())
 
     def _text_settled(self):
         if self._writing:
             return
-        keys = views_for(self.kind, self.text()) if self.kind else []
+        keys = all_views(self.kind, self.text()) if self.kind else []
         if keys != self.keys:
             self.set_document(self.kind)
             return

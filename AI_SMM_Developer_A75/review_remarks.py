@@ -85,7 +85,7 @@ def chat_note(remarks):
     if any(str(r).startswith('Не проверено независимым редактором') for r in remarks):
         return ('⚠ Документ сохранён без независимой проверки (локальный режим):\n' + lines)
     return ('⚠ Документ сохранён с замечаниями проверки (после доработки они остались):\n'
-            + lines + '\n\nОткройте документ и нажмите «Доработать по замечаниям», '
+            + lines + '\n\nОткройте документ и нажмите «Доработать» на жёлтой плашке, '
             'или поправьте текст сами.')
 
 
@@ -98,27 +98,45 @@ class RemarksBar:
     """Yellow bar above an open document with its remaining review remarks."""
 
     def __init__(self, studio, detail_layout, index=2):
-        from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+        from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout
         self.studio = studio
         self.document_id = None
         self.remarks = []
         self.bar = QFrame()
         self.bar.setStyleSheet('QFrame { background:#fff4ce; border:1px solid #e0c46c; border-radius:6px; }'
-                               ' QLabel { color:#4a3b00; }')
-        layout = QHBoxLayout(self.bar)
-        layout.setContentsMargins(10, 6, 10, 6)
+                               ' QLabel { color:#4a3b00; border:none; }'
+                               ' QToolButton { color:#4a3b00; border:none; background:transparent; }')
+        outer = QVBoxLayout(self.bar)
+        outer.setContentsMargins(10, 6, 10, 6)
+        outer.setSpacing(4)
+        # 1.3: one line across the full width; the remarks open on demand.
+        header = QHBoxLayout()
+        self.title = QLabel()
+        header.addWidget(self.title)
+        self.toggle = QToolButton()
+        self.toggle.setCheckable(True)
+        self.toggle.toggled.connect(self._toggled)
+        header.addWidget(self.toggle)
+        header.addStretch(1)
+        self.revise_button = QPushButton('Доработать')
+        self.revise_button.setToolTip('Доработать документ по этим замечаниям: AI создаст новую редакцию')
+        self.revise_button.clicked.connect(self.revise)
+        header.addWidget(self.revise_button)
+        self.dismiss_button = QPushButton('Принять')
+        self.dismiss_button.setToolTip('Принять как есть и убрать замечания: документ вас устраивает')
+        self.dismiss_button.clicked.connect(self.dismiss)
+        header.addWidget(self.dismiss_button)
+        outer.addLayout(header)
         self.label = QLabel()
         self.label.setWordWrap(True)
-        layout.addWidget(self.label, 1)
-        self.revise_button = QPushButton('Доработать по замечаниям')
-        self.revise_button.clicked.connect(self.revise)
-        layout.addWidget(self.revise_button)
-        self.dismiss_button = QPushButton('Принять как есть')
-        self.dismiss_button.setToolTip('Убрать замечания: документ вас устраивает')
-        self.dismiss_button.clicked.connect(self.dismiss)
-        layout.addWidget(self.dismiss_button)
+        self.label.hide()
+        outer.addWidget(self.label)
         self.bar.hide()
         detail_layout.insertWidget(index, self.bar)
+
+    def _toggled(self, shown):
+        self.label.setVisible(shown)
+        self.toggle.setText('Скрыть ▴' if shown else 'Показать ▾')
 
     def refresh(self, document_id):
         self.document_id = document_id
@@ -129,7 +147,12 @@ class RemarksBar:
         if not self.remarks:
             self.bar.hide()
             return
-        self.label.setText('⚠ Замечания проверки:\n' + '\n'.join('• ' + r for r in self.remarks))
+        count = len(self.remarks)
+        self.title.setText(f'⚠ Замечаний: {count}')
+        self.title.setToolTip('Замечания независимой проверки, которые остались после доработки')
+        self.label.setText('\n'.join('• ' + r for r in self.remarks))
+        self.toggle.setChecked(False)
+        self._toggled(False)
         self.bar.show()
 
     def dismiss(self):
