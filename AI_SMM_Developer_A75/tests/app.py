@@ -2784,6 +2784,11 @@ class Studio(QMainWindow):
     def save_document_if_changed(self):
         if self._loading_document or not self.current_project or not self.active_document_id:
             return True
+        if not self.core.data.project_exists(self.current_project):
+            # The project was deleted elsewhere (trash, another window, a direct call): nothing to save,
+            # and the stale selection must not block opening another project.
+            self.active_document_id = None
+            return True
         previous = self.core.data.document_title_content(self.current_project, self.active_document_id)
         if previous and previous != (self.document_title.text().strip(), self.document_editor.toPlainText()):
             return self.save_manager_document()
@@ -4532,6 +4537,10 @@ class Studio(QMainWindow):
             return {'status':'blocked','completion_verified':False,
                 'reply':'Сначала завершите или остановите активные операции проекта.'}
         pid=self.current_project
+        if scope!='documents':
+            # Only document deletion selects documents. The local chat model sometimes adds
+            # the open document to «удали этот проект» (owner run 1.2-rc1); the scope decides.
+            target_ids=()
         try:
             preview=self.core.controls.preview(pid,scope,selected_ids=tuple(target_ids))
         except (ValueError,RuntimeError,sqlite3.Error) as exc:
@@ -4728,6 +4737,9 @@ class Studio(QMainWindow):
             self.task_failed('Не удалось понять сообщение: '+error);return
         if plan is None:
             self.task_failed('AI не вернул решение диалога');return
+        launcher=getattr(self,'launcher',None)
+        if launcher is not None:
+            plan=launcher.pin_plan(plan)
         workspace=self.core.workspace(plan.project_id)
         try:
             from dialogue_execution import validate_live_plan,canonical_request,compile_execution
