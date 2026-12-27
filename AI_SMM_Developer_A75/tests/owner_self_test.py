@@ -64,8 +64,17 @@ IDLE_FAIL_SECONDS = 20
 MODAL_GUARD_MS = 3000
 # A step that blocks the window longer than this is recorded as hung.
 STEP_HANG_LIMIT = 20 * 60
-STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': 35 * 60, 'video': 25 * 60, 'chat_models': 6 * 3600}
 LOCAL_TIMEOUT = 25 * 60
+HANG_MARGIN = 5 * 60
+# Each limit is the step's own longest wait plus a margin, never shorter (owner run 1.2-rc8: the
+# limit was 20 min while the Kling step waits up to 30 min; the watchdog ended the session while Kie
+# was still working, and the six steps after it never ran).
+STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
+                    'video': TURN_TIMEOUT + VIDEO_TIMEOUT + HANG_MARGIN,
+                    'video_kie': TURN_TIMEOUT + VIDEO_KIE_TIMEOUT + HANG_MARGIN,
+                    'advice': LOCAL_TIMEOUT + HANG_MARGIN,
+                    'chat_actions': 7 * TURN_TIMEOUT + HANG_MARGIN,
+                    'chat_models': 6 * 3600}
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
 STEPS = (
