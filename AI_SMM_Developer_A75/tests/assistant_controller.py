@@ -61,7 +61,13 @@ class AssistantController:
         if launcher is not None and launcher.owns(plan.turn_id):
             return True  # шаг «Запуска проекта» уже подтверждён карточкой комплекта
         op = plan.action['operation']
-        from task_extraction import asks_to_add_tasks, task_from_utterance
+        from task_extraction import asks_to_add_tasks, task_from_utterance, is_single_task_request
+        if (op == 'create_text' and plan.action.get('artifact_kind') == 'tasks'
+                and is_single_task_request(plan.utterance)):
+            # Owner run 1.2-rc6: «Добавь задачу снять сторис…» was planned as a new tasks
+            # document; the cloud rewrote the whole document (paid) and the task itself was
+            # never added. One task is a list entry, not a document to write.
+            op = 'respond'
         add_request = (op not in EXECUTING and op not in NO_CARD
                        and op not in ('image_edit', 'video_trim', 'video_edit')
                        and asks_to_add_tasks(plan.utterance))

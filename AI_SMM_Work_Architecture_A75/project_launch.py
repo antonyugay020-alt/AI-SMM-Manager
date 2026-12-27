@@ -40,7 +40,8 @@ def is_service_outage(error) -> bool:
 
 _MALFORMED_ANSWER = re.compile(
     r'Invalid control character|Expecting (?:value|property name|\',\' delimiter|\':\' delimiter)|'
-    r'Unterminated string|Extra data|ответ без текста|Нет объекта|не соответствуют полям контракта', re.I)
+    r'Unterminated string|Extra data|ответ без текста|Нет объекта|не соответствуют полям контракта|'
+    r'Корневой результат не соответствует контракту', re.I)
 
 
 def is_malformed_answer(error) -> bool:

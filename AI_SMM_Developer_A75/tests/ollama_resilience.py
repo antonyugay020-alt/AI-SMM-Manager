@@ -82,7 +82,16 @@ def _validate_response_root(value, contract, stage, raw=''):
         invalid=invalid or (schema.get('additionalProperties') is False
             and bool(set(value)-set(schema.get('properties',{}))))
     if invalid:
-        raise StructuredResponseError(stage,'Корневой результат не соответствует контракту',raw)
+        detail='Корневой результат не соответствует контракту'
+        if isinstance(value,dict):
+            # Field names only (never values), so the next owner report shows what differed.
+            missing=sorted(set(schema.get('required',[]))-set(value))
+            extra=sorted(set(value)-set(schema.get('properties',{}))) if schema.get('additionalProperties') is False else []
+            parts=(['нет полей: '+', '.join(missing)] if missing else [])+(['лишние поля: '+', '.join(extra[:8])] if extra else [])
+            if parts:detail+=' ('+'; '.join(parts)+')'
+        else:
+            detail+=' (вместо объекта: '+type(value).__name__+')'
+        raise StructuredResponseError(stage,detail,raw)
 
 
 def _decode_response_contract(result, payload, stage, *, wrapped_result=False, require_json=False, contract=None):

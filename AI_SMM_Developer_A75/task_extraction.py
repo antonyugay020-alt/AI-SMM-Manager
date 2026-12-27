@@ -115,6 +115,16 @@ def task_from_utterance(utterance) -> dict | None:
     return {'title': (title[:1].upper() + title[1:])[:200], 'section': 'tasks', 'details': ''}
 
 
+_WHOLE_DOCUMENT = re.compile(r'документ|раскадров|список\s+задач\s+на\s+(съ[её]мк|недел|месяц)|'
+                             r'(состав|сдела|напиш|подготов|созда)\w*\s+(\w+\s+){0,2}задач', re.I)
+
+
+def is_single_task_request(utterance) -> bool:
+    """«Добавь задачу …» names one task to put into the list, not a tasks document to write."""
+    text = str(utterance or '')
+    return asks_to_add_tasks(text) and not _WHOLE_DOCUMENT.search(text) and task_from_utterance(text) is not None
+
+
 def card_needs_confirmation(card, operation, utterance=None) -> bool:
     """Show the card for new work, several tasks or new requirements (Q20).
 
