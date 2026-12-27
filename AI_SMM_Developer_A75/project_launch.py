@@ -146,18 +146,17 @@ def estimate_text(db, project_id, count, environ=None):
     """A short cost line for the launch card (with a warning for the local mode)."""
     try:
         from ai_mode_panel import current_mode, local_warning
-        from assistant_cloud import AUTHOR_MODEL
-        from usage_ledger import estimate_prompt_cost
+        from usage_ledger import estimate_document_cost
         mode = current_mode(db, project_id, environ)
     except Exception:
         return ''
     if mode.local:
         return local_warning(mode)
-    # Автор + до двух кругов проверки: грубая оценка «сверху».
+    # Measured on a real launch: writing plus independent review of each document.
     from claude_route import billing_provider
-    per_step = estimate_prompt_cost(billing_provider(environ), AUTHOR_MODEL.split('/', 1)[1], 12000, 6000) * 2
+    total = estimate_document_cost(billing_provider(environ), count)
     note = ' Программа спросит разрешение на отправку данных проекта.' if mode.code == 'pending' else ''
-    return f'Оценка стоимости Claude: около ${per_step * count:.2f} за {count} док.' + note
+    return f'Оценка стоимости: около ${total:.2f} за {count} док. с проверкой.' + note
 
 
 # --- Qt: карточка и очередь шагов -------------------------------------------------

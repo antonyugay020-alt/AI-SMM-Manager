@@ -88,10 +88,11 @@ class AssistantController:
         tasks = list(card.get('tasks') or [])
         cost = ''
         if models and models.get('cloud') and executes:
-            from usage_ledger import estimate_prompt_cost
+            from usage_ledger import estimate_document_cost
             from claude_route import billing_provider
-            estimate = estimate_prompt_cost(billing_provider(), models['author'].split('/', 1)[1], 12000, 6000)
-            cost = f'Оценка стоимости Claude: около ${estimate:.2f}' + (' + поиск в сети' if op == 'research' else '')
+            # Measured price of a written and reviewed document; a bundle is two documents.
+            estimate = estimate_document_cost(billing_provider(), 2 if op == 'create_bundle' else 1)
+            cost = f'Оценка стоимости: около ${estimate:.2f}' + (' + поиск в сети' if op == 'research' else '')
         dialog = TaskCardDialog(card, executes=executes, primary_title=tasks[0]['title'] if tasks else '',
                                 cost_text=cost, parent=self._parent())
         dialog.exec()

@@ -479,8 +479,42 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
             _correct_generative(plan, text)
             if not plan.steps:
                 return fallback_video_plan(text)
+        else:
+            _correct_photo_generative(plan, text)
+            if not plan.steps:
+                return fallback_photo_plan(text)
         return plan
     return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
+
+
+def is_generative_photo_clause(clause) -> bool:
+    """Add, replace, restyle, or remove the background: only the paid Kie editor does these."""
+    clause = str(clause or '')
+    return bool(GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause)
+                or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)))
+
+
+def _correct_photo_generative(plan, text):
+    """The photo twin of _correct_generative (code review after 1.2-rc6).
+
+    The chat model may send «сделай потеплее и ярче» to the paid Kie editor; the owner then sees a price
+    for what the free local colour tool does. A paid step stays only when the owner's words ask for it.
+    """
+    wanted = any(is_generative_photo_clause(c) for c in clauses(text))
+    fixed = []
+    for step in plan.steps:
+        if step.tool != 'photo_generative':
+            fixed.append(step)
+            continue
+        local = [x for x in fallback_photo_plan(step.prompt).steps if x.tool != 'photo_generative']
+        if local and (not wanted or not is_generative_photo_clause(step.prompt)):
+            for item in local:
+                if item.tool == 'photo_color' and any(f.tool == 'photo_color' for f in fixed):
+                    continue
+                fixed.append(item)
+            continue
+        fixed.append(step)
+    plan.steps = fixed
 
 
 def _correct_generative(plan, text):

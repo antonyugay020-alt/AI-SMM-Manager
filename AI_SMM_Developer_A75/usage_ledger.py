@@ -60,6 +60,17 @@ def estimate_text_cost(provider, model_id, input_tokens, output_tokens) -> float
                   + max(0, int(output_tokens or 0)) * price[1]) / 1_000_000, 6)
 
 
+# One reviewed document (author, up to two revision rounds, ~10 Claude Haiku and ~15 DeepSeek review
+# calls), measured on a real «Запуск проекта» through Kie on 27.12.2026: 4 documents, 129.6 Kie credits
+# ($0.65) plus DeepInfra. The old formula priced only one author call and showed $0.22 for those four.
+MEASURED_DOCUMENT_USD = {'kie': 0.17, 'anthropic': 0.42}
+
+
+def estimate_document_cost(provider, documents=1) -> float:
+    """Expected price of writing and reviewing `documents` texts on the current route."""
+    return round(MEASURED_DOCUMENT_USD.get(provider, MEASURED_DOCUMENT_USD['anthropic']) * max(1, int(documents)), 2)
+
+
 def estimate_prompt_cost(provider, model_id, prompt_chars, expected_output_tokens=2000):
     """Rough pre-call estimate: ~3 characters of Russian text per token."""
     return estimate_text_cost(provider, model_id, int(prompt_chars or 0) // 3 + 1,
