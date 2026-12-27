@@ -368,6 +368,44 @@ def kept_dicts(steps):
     return [step.to_dict() for step in steps]
 
 
+CLARIFY_QUESTIONS=(
+    (('интервал монтажа','не указано время','начало фрагмента'),
+     'С какой по какую секунду обрезать видео? Например: «с 5-й по 10-ю секунду» или «убери первые 2 секунды».'),
+    (('формат кадра',),
+     'Не до конца понял, что сделать с материалом. Нужно поменять формат кадра (9:16, 1:1, 4:5, 16:9) '
+     'или изменить что-то другое: цвет, свет, объект?'),
+    (('объём календаря','объём комплекта','schedule'),
+     'На какой срок сделать план и сколько публикаций в неделю? Например: «на 4 недели, по 3 поста».'),
+    (('скорость',),'С какой скоростью сделать видео? Например: «ускорь в 2 раза» или «замедли вдвое».'),
+    (('склеить',),'Какие ролики склеить и в каком порядке?'),
+    (('описания генеративной правки','описания ии-правки'),'Что именно изменить на фото или в видео? Опишите словами.'),
+)
+
+
+def clarify_question(*errors):
+    text=' '.join(str(e) for e in errors).casefold()
+    for keys,question in CLARIFY_QUESTIONS:
+        if any(k in text for k in keys):return question
+    return 'Не до конца понял поручение. Уточните, пожалуйста, что именно сделать и с каким материалом.'
+
+
+def clarify_after_invalid_plan(contract,*errors):
+    """A host-made clarify plan: it performs nothing and only asks the user (never None on success)."""
+    if 'clarify' not in contract.available_operations():return None
+    value={'operation':'clarify','artifact_kind':'none','target_ids':[],'source_id':'current','message_ids':[],
+        'reply':clarify_question(*errors),
+        'reason':'Программа: план модели дважды не прошёл проверку, уточняю у пользователя.',
+        'include_current_instruction':False,'new_title':'','control_scope':'none','use_reference':False,
+        'start':None,'end':None,'offset':0,'length':1,'schedule':None,'requested_media':False,
+        'reuse_structure':False,'media_steps':[]}
+    try:plan=contract.validate(value)
+    except (ValueError,TypeError,KeyError):return None
+    import dataclasses
+    return dataclasses.replace(plan,normalizations=tuple(plan.normalizations)+(
+        {'field':'operation','from':'invalid_plan','to':'clarify','basis':'invalid_plan_asks_user',
+         'errors':[str(e)[:300] for e in errors]},))
+
+
 def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     from media_commands import PROMPT_RULE
     from central_dialogue_transport import request_central_dialogue
@@ -416,7 +454,12 @@ def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
         raw=response.get('message',{}).get('content','')
         try:plan=contract.validate(json.loads(raw))
         except (ValueError,TypeError) as exc:
-            if failure is not None:raise ValueError('AI не дал допустимый план: '+str(exc)) from exc
+            if failure is not None:
+                # Q34: when the chat model cannot give a complete plan twice, ask the user
+                # instead of failing the turn (1.2-rc2 benchmark: «обрежь с пятой по десятую»).
+                asked=clarify_after_invalid_plan(contract,failure,str(exc))
+                if asked is not None:return asked
+                raise ValueError('AI не дал допустимый план: '+str(exc)) from exc
             failure=str(exc);messages.append({'role':'assistant','content':raw})
             try:rejected=json.loads(raw)
             except (ValueError,TypeError):rejected={}

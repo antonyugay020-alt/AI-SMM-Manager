@@ -234,6 +234,11 @@ def deepinfra_preflight(call=None) -> dict:
         out['second_reviewer'] = review_pool()[1]
     except Exception as exc:
         out['second_reviewer'] = f'ошибка: {type(exc).__name__}'
+    try:
+        from local_chat import chat_model
+        out['chat_model'] = chat_model()
+    except Exception as exc:
+        out['chat_model'] = f'ошибка: {type(exc).__name__}'
     if not out['deepinfra_key']:
         out['deepinfra_check'] = 'не проверялся: ключа нет'
         return out

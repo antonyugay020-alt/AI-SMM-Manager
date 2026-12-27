@@ -89,7 +89,8 @@ def assistant_models(db, project_id, environ=None) -> dict:
     try:
         chat = chat_model(environ)
     except ValueError:  # a cloud name in the env: never send the chat out
-        from local_chat import DEFAULT_MODEL as chat
+        from local_chat import default_model
+        chat = default_model()
     cloud = anthropic_key_present(environ) and cloud_consent(db, project_id) == 'granted'
     if cloud:
         from claude_route import claude_route
