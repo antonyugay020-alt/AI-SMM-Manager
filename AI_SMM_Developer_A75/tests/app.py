@@ -1202,8 +1202,9 @@ class Preview(QWidget):
             self.file_dropped.emit(paths)
             event.acceptProposedAction()
     def show_file(self, path):
+        from media_names import friendly_name
         self.path = path
-        self.filename.setText(Path(path).name if path else '—')
+        self.filename.setText(friendly_name(path) if path else '—')
         self.refresh()
     def refresh(self):
         if not self.path:
@@ -1229,7 +1230,8 @@ class Preview(QWidget):
                                if label else 'Предпросмотр недоступен для этого формата.\nФайл подключён.'))
         else:
             self.image.setPixmap(pix.scaled(self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        self.filename.setText((Path(self.path).name + ('  ' + label if label else '')) if self.path else '—')
+        from media_names import friendly_name
+        self.filename.setText((friendly_name(self.path) + ('  ' + label if label else '')) if self.path else '—')
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.refresh()
@@ -1510,6 +1512,9 @@ class Studio(QMainWindow):
         self.result_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.result_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('result', point))
         self.result_list.currentRowChanged.connect(self.select_result_version)
+        # 1.2: «Готовое» in the sidebar mirrors these results and drags them on.
+        from sidebar_ready import attach as attach_ready
+        attach_ready(self, sl, self.materials_note)
         open_result = QPushButton("Открыть папку результатов")
         open_result.clicked.connect(self.open_results_folder)
         result_layout.addWidget(open_result)
@@ -1841,7 +1846,8 @@ class Studio(QMainWindow):
         self.active_section = key
         if hasattr(self,'revise_ai_button'):self.revise_ai_button.setVisible(key in ('strategy','calendar'))
         # Checks and engines live in «Настройки»; «Остановить» shows only while a job runs (1.2 UI step 2).
-        for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note'):
+        for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note',
+                     'ready_header','ready_list'):
             if hasattr(self, name):
                 getattr(self, name).setVisible(key == 'content')
         if self.current_project:
@@ -4151,8 +4157,7 @@ class Studio(QMainWindow):
 
     def add_result_version(self, path):
         self.result_versions.insert(0, str(path))
-        from media_names import friendly_name
-        self.result_list.insertItem(0, friendly_name(path))
+        self.result_list.insertItem(0, self.workspace_item(path))   # with its thumbnail
         self.result_list.setCurrentRow(0)
 
     def generation_done(self,path):
