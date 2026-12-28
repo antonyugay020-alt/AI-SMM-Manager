@@ -242,16 +242,16 @@ class PublicationRuntime:
             self._project(pid)
             owned=tuple(self._file(pid,path) for path in paths)
             if len(set(owned))!=len(owned):
-                raise ValueError('Duplicate media selection')
+                raise ValueError('Один и тот же файл выбран дважды')
             for path in owned:
                 if self.db.execute("SELECT 1 FROM publication_media_rejections WHERE project_id=? AND source_path=? AND state='pending'",(pid,path)).fetchone():
-                    raise ValueError('Rejected media cannot be queued for publication')
+                    raise ValueError('Отклонённый файл нельзя поставить в публикацию')
                 approval=self.db.execute('''SELECT review_status FROM publication_media_review
                     WHERE project_id=? AND media_path=?''',(pid,path)).fetchone()
                 if approval!=('Одобрен',):
-                    raise ValueError('All media must be approved before scheduling')
+                    raise ValueError('Сначала одобрите файл: правый щелчок по нему → «✓ Одобрить», потом ставьте в публикацию')
             if video_only and any(Path(path).suffix.lower() not in ('.mp4','.mov') for path in owned):
-                raise ValueError('This publication channel accepts video only')
+                raise ValueError('В этот блок можно поставить только видео (MP4 или MOV)')
             ids=[]
             for path in owned:
                 if dedupe:
@@ -320,7 +320,7 @@ class PublicationRuntime:
             rejected=require_managed_folder(root,'rejected')
             owned=tuple(self._file(pid,path) for path in paths)
             if len(set(owned))!=len(owned):
-                raise ValueError('Duplicate media selection')
+                raise ValueError('Один и тот же файл выбран дважды')
             intents=[]
             install(self.db)
             for source in owned:

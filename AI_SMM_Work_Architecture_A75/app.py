@@ -1479,6 +1479,8 @@ class Studio(QMainWindow):
         self.source_list.setIconSize(QSize(84, 70))
         self.source_list.setResizeMode(QListWidget.Adjust)
         self.source_list.setMovement(QListWidget.Static)
+        # Static movement switches drops off on the viewport; files from Explorer must still land here.
+        self.source_list.viewport().setAcceptDrops(True)
         self.source_list.itemDoubleClicked.connect(lambda item: self.open_workspace_file('source'))
         self.source_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('source', point))
@@ -2059,6 +2061,9 @@ class Studio(QMainWindow):
         self.ready_media.setWordWrap(True)
         self.ready_media.setSpacing(9)
         self.ready_media.setDragEnabled(True)
+        # Static movement switches drops off on the viewport: without this, files dragged from
+        # Explorer onto «Готовые материалы» went to the window behind and were lost.
+        self.ready_media.viewport().setAcceptDrops(True)
         self.ready_media.setContextMenuPolicy(Qt.CustomContextMenu)
         self.ready_media.customContextMenuRequested.connect(self.publication_media_menu)
         self.ready_media.currentItemChanged.connect(self.show_publication_selection)
