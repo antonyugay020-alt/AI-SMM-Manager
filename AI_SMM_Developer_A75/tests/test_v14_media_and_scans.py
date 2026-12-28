@@ -281,3 +281,57 @@ class ToolsClosedByHand(Files):
         chain.poll()
         self.assertFalse(chain.active)
         self.assertIn('закрыто до сохранения', studio.chat[-1][1])
+
+
+class StoredUnderServiceNames(Files):
+    """Imported files lie on disk as originals/<id>.jpg; the owner's names are in the database
+    (the 1.4-rc1 owner run: nothing was picked because only the service names were compared)."""
+
+    def stored(self, db, project, *names):
+        db.execute('CREATE TABLE IF NOT EXISTS assets(id TEXT, project_id TEXT, original_name TEXT, '
+                   'stored_path TEXT, sha256 TEXT, imported_at TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS project_files(id TEXT, project_id TEXT, kind TEXT, '
+                   'display_name TEXT, path TEXT, created_at TEXT)')
+        paths = []
+        for i, name in enumerate(names):
+            path = self.make(f'9db1aed7b6a47e098ab7b333736{i:04d}.jpg')[0]
+            db.execute('INSERT INTO assets VALUES(?,?,?,?,?,?)', (str(i), project, name, path, '', ''))
+            db.execute('INSERT INTO project_files VALUES(?,?,?,?,?,?)',
+                       (f'f{i}', project, 'source', name, path, ''))
+            paths.append(path)
+        return paths
+
+    def test_pick_uses_the_owner_names(self):
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        shop, team = self.stored(db, 'p1', 'витрина_аптеки.jpg', 'команда.jpg')
+        names = mp.file_names(db, 'p1')
+        self.assertEqual(mp.pick('Сделай фото витрины теплее', 'photo', [shop, team]).path, '')
+        found = mp.pick('Сделай фото витрины теплее', 'photo', [shop, team], names=names)
+        self.assertEqual(found.path, shop)
+        self.assertEqual(mp.name_of(found.path, names), 'витрина_аптеки.jpg')
+        self.assertEqual(mp.file_names(db, 'другой'), {})
+
+    def test_chain_card_shows_the_owner_name(self):
+        studio = ChainStudio(self.dir)
+        shop, team = self.stored(studio.db, 'p1', 'витрина_аптеки.jpg', 'команда.jpg')
+        studio.asset_paths = [shop, team]
+        add_tasks(studio.db, 'p1', [{'title': 'Сделай фото витрины теплее', 'section': 'media'}])
+        chain = tc.TaskChain(studio)
+        mine, _ = chain.plan('p1')
+        self.assertEqual(mine[0].media, shop)
+        self.assertEqual(mine[0].media_name, 'витрина_аптеки.jpg')
+        card = tc.card_text(mine, [])
+        self.assertIn('файл: витрина_аптеки.jpg', card)
+        self.assertNotIn('9db1aed7', card)
+
+    def test_post_suggestions_read_names_and_dates(self):
+        import post_media as pm
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        (stored,) = self.stored(db, 'p1', 'советы фармацевта 2026-12-20.jpg')
+        names = pm.file_names(db, 'p1')
+        post = SimpleNamespace(media_kind='image', topic='Советы фармацевта', day=date(2026, 12, 20), format='пост')
+        s = pm.suggest(post, [stored], names=names)[0]
+        self.assertIn('та же дата', s.reasons)
+        self.assertIn('слова темы в имени файла', s.reasons)

@@ -1659,7 +1659,7 @@ class Session:
             card['text'] = ' '.join(w.text() for w in dialog.findChildren(QLabel))
             chosen = dialog.selected()
             card['tasks'] = [t.title for t in chosen]
-            card['file'] = next((Path(t.media).name for t in chosen if t.media), '')
+            card['file'] = next((t.media_name or Path(t.media).name for t in chosen if t.media), '')
             dialog.choice = tc.RUN
         chain._exec = chain_exec
         started = time.time()

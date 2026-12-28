@@ -397,9 +397,10 @@ class PublicationPlanPanel(QWidget):
     def show_linked(self):
         post = self.current_post()
         self.linked.clear()
+        names = pm.file_names(self.db, self.pid) if self.pid else {}
         for n, path in enumerate(self.links.get(post.key, []) if post else [], 1):
             exists = Path(path).is_file()
-            item = QListWidgetItem(f'{n}. {Path(path).name}' + ('' if exists else ' — файл не найден'))
+            item = QListWidgetItem(f'{n}. {pm.name_of(path, names)}' + ('' if exists else ' — файл не найден'))
             item.setData(Qt.ItemDataRole.UserRole, path)
             if exists:
                 item.setIcon(self._icon(path))
@@ -423,14 +424,15 @@ class PublicationPlanPanel(QWidget):
             files = []
         own = set(self.links.get(post.key, []))
         files = [f for f in files if str(f) not in own]
+        names = pm.file_names(self.db, self.pid)
         elsewhere = {p for k, paths in self.links.items() if k != post.key for p in paths}
         if self.all_files.isChecked():
             ranked = [pm.Suggestion(str(f), 0, ['уже привязан к другому посту'] if str(f) in elsewhere else [])
                       for f in files]
         else:
-            ranked = pm.suggest(post, files, linked_elsewhere=elsewhere)
+            ranked = pm.suggest(post, files, linked_elsewhere=elsewhere, names=names)
         for s in ranked:
-            item = QListWidgetItem(Path(s.path).name + ('\n' + ', '.join(s.reasons) if s.reasons else ''))
+            item = QListWidgetItem(pm.name_of(s.path, names) + ('\n' + ', '.join(s.reasons) if s.reasons else ''))
             item.setData(Qt.ItemDataRole.UserRole, s.path)
             item.setIcon(self._icon(s.path))
             self.candidates.addItem(item)

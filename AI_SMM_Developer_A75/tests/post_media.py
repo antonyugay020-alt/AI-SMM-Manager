@@ -130,9 +130,32 @@ def project_media(project_root) -> list[Path]:
 _NAME_DATE = (re.compile(r'(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)'), re.compile(r'(\d\d)[-_.](\d\d)[-_.](20\d\d)'))
 
 
-def file_date(path) -> date | None:
+def file_names(db, project_id) -> dict:
+    """{stored path: the name the owner knows}. Imported files are stored under a
+    service name (``originals/<id>.jpg``); the original name stays in the database."""
+    names = {}
+    try:
+        for name, path in db.execute('SELECT display_name, path FROM project_files WHERE project_id=?',
+                                     (project_id,)):
+            if name and path:
+                names[str(Path(path))] = name
+        for name, path in db.execute('SELECT original_name, stored_path FROM assets WHERE project_id=?',
+                                     (project_id,)):
+            if name and path:
+                names[str(Path(path))] = name
+    except Exception:
+        return {}
+    return names
+
+
+def name_of(path, names=None) -> str:
+    """The owner's name of ``path`` (see ``file_names``), else its own name."""
+    return (names or {}).get(str(Path(path))) or Path(path).name
+
+
+def file_date(path, names=None) -> date | None:
     """A date in the name (2026-12-17, 20261217, 17.12.2026), else the file's own date."""
-    name = Path(path).name
+    name = name_of(path, names)
     for i, pattern in enumerate(_NAME_DATE):
         m = pattern.search(name)
         if m:
@@ -158,7 +181,7 @@ class Suggestion:
     reasons: list
 
 
-def suggest(post, files, *, linked_elsewhere=(), limit=8) -> list[Suggestion]:
+def suggest(post, files, *, linked_elsewhere=(), limit=8, names=None) -> list[Suggestion]:
     """Rank ``files`` for ``post`` (a PlanPost).  Files of the wrong kind are
     left out; files already linked to another post are ranked lower."""
     kind = post.media_kind
@@ -172,7 +195,7 @@ def suggest(post, files, *, linked_elsewhere=(), limit=8) -> list[Suggestion]:
         score, reasons = 2, ['видео для ' + post.format if fk == 'video' else 'изображение']
         if kind == 'any':
             score, reasons = 1, ['подходит для сторис']
-        day = file_date(file)
+        day = file_date(file, names)
         if post.day and day:
             gap = abs((day - post.day).days)
             if gap == 0:
@@ -181,13 +204,13 @@ def suggest(post, files, *, linked_elsewhere=(), limit=8) -> list[Suggestion]:
                 score += 2; reasons.append(f'дата рядом ({gap} дн.)')
             elif gap <= 7:
                 score += 1; reasons.append('та же неделя')
-        words = topic & _stems(Path(file).stem)
+        words = topic & _stems(Path(name_of(file, names)).stem)
         if words:
             score += min(3, len(words)); reasons.append('слова темы в имени файла')
         if str(file) in elsewhere:
             score -= 3; reasons.append('уже привязан к другому посту')
         ranked.append(Suggestion(str(file), score, reasons))
-    ranked.sort(key=lambda s: (-s.score, Path(s.path).name))
+    ranked.sort(key=lambda s: (-s.score, name_of(s.path, names)))
     return ranked[:limit]
 
 

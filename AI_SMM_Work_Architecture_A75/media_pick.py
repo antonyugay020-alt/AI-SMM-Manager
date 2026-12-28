@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from post_media import IMAGE_EXT, VIDEO_EXT, file_kind, suggest
+from post_media import IMAGE_EXT, VIDEO_EXT, file_kind, file_names, name_of, suggest
 
 CLEAR_LEAD = 2          # the best file must lead the next one by this many points
 LINKED_SCORE = 8
@@ -66,8 +66,9 @@ def named_post(text, posts):
     return best
 
 
-def pick(text, kind, paths, *, posts=(), links=None) -> Pick:
-    """The file the task ``text`` is about among ``paths`` (``kind``: 'photo' or 'video')."""
+def pick(text, kind, paths, *, posts=(), links=None, names=None) -> Pick:
+    """The file the task ``text`` is about among ``paths`` (``kind``: 'photo' or 'video').
+    ``names``: {stored path: the owner's file name} (``post_media.file_names``)."""
     files = files_of(paths, kind)
     if not files:
         return Pick()
@@ -80,13 +81,13 @@ def pick(text, kind, paths, *, posts=(), links=None) -> Pick:
             if key in scores:
                 scores[key] += LINKED_SCORE
                 reasons[key].append(f'привязан к посту «{post.topic}»')
-        for s in suggest(post, [Path(f) for f in files]):
+        for s in suggest(post, [Path(f) for f in files], names=names):
             if s.score > 2 and s.path in scores:
                 scores[s.path] += s.score - 2
                 reasons[s.path].append('подходит к посту «' + post.topic + '»: ' + ', '.join(s.reasons[1:]))
     words = _stems(text) - _STOP
     for f in files:
-        common = words & _stems(Path(f).stem)
+        common = words & _stems(Path(name_of(f, names)).stem)
         if common:
             scores[f] += 2 * min(3, len(common))
             reasons[f].append('слова задачи в имени файла')
