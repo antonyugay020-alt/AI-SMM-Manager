@@ -103,7 +103,9 @@ class ViewBar(QWidget):
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
-        self.setStyleSheet(STYLE)
+        # The window theme styles the buttons (1.2 UI step 3); STYLE stays for a window without one.
+        if not (self.window() and self.window().styleSheet()):
+            self.setStyleSheet(STYLE)
         tabs.tabBar().hide()
         tabs.currentChanged.connect(self.sync)
         self.refresh()

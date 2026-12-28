@@ -151,7 +151,8 @@ class Stage70Recovery(unittest.TestCase):
         self.assertRegex(APP_VERSION, r'^1\.\d+(\.\d+)?(-(rc|preview-)\d+)?$')     # decision Q13
         self.assertIn(f'v{APP_VERSION}', BUILD_LABEL)
         self.assertIn('self.setWindowTitle(f\'AI SMM Manager — {BUILD_LABEL}\')',ui)
-        self.assertIn('sl.addWidget(QLabel(f\'Версия {APP_VERSION}\'))',ui)
+        # 1.2 UI step 2: the sidebar header (sidebar_ui.header) shows APP_VERSION.
+        self.assertIn('sl.addLayout(header(APP_VERSION))',ui)
         self.assertNotIn("self.setWindowTitle('AI SMM Manager — Stage 64.1",ui)
 
 

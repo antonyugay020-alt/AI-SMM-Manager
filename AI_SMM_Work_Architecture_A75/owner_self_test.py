@@ -457,7 +457,8 @@ class Session:
             dialog.wishes.setText(WISHES)
             from PySide6.QtWidgets import QLabel
             session.launch_cost = ' '.join(w.text() for w in dialog.findChildren(QLabel)
-                                           if 'Claude' in w.text() or 'Локальн' in w.text() or '⚠' in w.text())
+                                           if 'Оценка стоимости' in w.text() or 'Claude' in w.text()
+                                           or 'Локальн' in w.text() or '⚠' in w.text())
             session.launch_boxes = [b.text() for b, _ in dialog.boxes]
             dialog.choice = L.RUN if getattr(session, 'cloud_ok', True) else L.CANCEL
         L.ProjectLauncher._exec = launcher_exec

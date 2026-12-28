@@ -1202,8 +1202,9 @@ class Preview(QWidget):
             self.file_dropped.emit(paths)
             event.acceptProposedAction()
     def show_file(self, path):
+        from media_names import friendly_name
         self.path = path
-        self.filename.setText(Path(path).name if path else '—')
+        self.filename.setText(friendly_name(path) if path else '—')
         self.refresh()
     def refresh(self):
         if not self.path:
@@ -1229,7 +1230,8 @@ class Preview(QWidget):
                                if label else 'Предпросмотр недоступен для этого формата.\nФайл подключён.'))
         else:
             self.image.setPixmap(pix.scaled(self.image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        self.filename.setText((Path(self.path).name + ('  ' + label if label else '')) if self.path else '—')
+        from media_names import friendly_name
+        self.filename.setText((friendly_name(self.path) + ('  ' + label if label else '')) if self.path else '—')
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.refresh()
@@ -1381,39 +1383,34 @@ class Studio(QMainWindow):
         horizontal.setChildrenCollapsible(False)
         outer.addWidget(horizontal)
         sidebar = QWidget()
+        sidebar.setObjectName('sidebar')
         sl = QVBoxLayout(sidebar)
-        sl.setSpacing(5)
+        sl.setSpacing(4)
         sl.setContentsMargins(8, 12, 8, 8)
         sl.setAlignment(Qt.AlignTop)
-        sl.addWidget(QLabel('AI SMM MANAGER'))
-        sl.addWidget(QLabel(f'Версия {APP_VERSION}'))
-        sl.addWidget(QLabel('ПРОЕКТ'))
+        # 1.2 UI step 2: a short sidebar. Folders, engines and checks moved to «Настройки».
+        from sidebar_ui import header, project_row, section_label
+        self.data_root = ROOT
+        sl.addLayout(header(APP_VERSION))
+        sl.addWidget(section_label('ПРОЕКТ'))
         self.projects = QComboBox()
         self.projects.currentIndexChanged.connect(self.select_project)
         self.projects.setToolTip('Переключить активный проект')
         self.projects.setFixedHeight(29)
-        sl.addWidget(self.projects)
-        create = QPushButton('+ Новый проект')
-        create.clicked.connect(self.add_project)
-        sl.addWidget(create)
-        storage_btn = QPushButton('⚙ Папки проектов')
-        storage_btn.clicked.connect(self.configure_storage)
-        sl.addWidget(storage_btn)
-        project_folder_btn = QPushButton('📂 Открыть папку проекта')
-        project_folder_btn.clicked.connect(self.open_project_folder)
-        sl.addWidget(project_folder_btn)
-        sl.addWidget(QLabel('РАБОЧЕЕ ПРОСТРАНСТВО'))
+        self.new_project_button, self.project_menu_button = project_row(sl, self.projects, self)
+        sl.addWidget(section_label('РАЗДЕЛЫ'))
         self.nav_buttons = {}
         for key, label in [('overview','⌂  Главная'), ('strategy','◎  Стратегии'),
                            ('plans','▦  Планы и схемы'), ('calendar','▤  Контент-планы'),
                            ('tasks','☑  Задачи'), ('analytics','▥  Аналитика'),
                            ('content','▣  Обработка контента'), ('publishing','◷  Публикации')]:
             btn = SectionDropButton(label, key, self)
+            btn.setObjectName('navButton')
             btn.clicked.connect(lambda checked=False, k=key: self.show_section(k))
             btn.setFixedHeight(30)
             sl.addWidget(btn)
             self.nav_buttons[key] = btn
-        self.materials_header = QLabel('МАТЕРИАЛЫ')
+        self.materials_header = section_label('МАТЕРИАЛЫ')
         sl.addWidget(self.materials_header)
         self.assets = DropList()
         self.assets.files_dropped.connect(self.drop_library)
@@ -1484,6 +1481,8 @@ class Studio(QMainWindow):
         self.source_list.setIconSize(QSize(84, 70))
         self.source_list.setResizeMode(QListWidget.Adjust)
         self.source_list.setMovement(QListWidget.Static)
+        # Static movement switches drops off on the viewport; files from Explorer must still land here.
+        self.source_list.viewport().setAcceptDrops(True)
         self.source_list.itemDoubleClicked.connect(lambda item: self.open_workspace_file('source'))
         self.source_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('source', point))
@@ -1513,6 +1512,9 @@ class Studio(QMainWindow):
         self.result_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.result_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('result', point))
         self.result_list.currentRowChanged.connect(self.select_result_version)
+        # 1.2: «Готовое» in the sidebar mirrors these results and drags them on.
+        from sidebar_ready import attach as attach_ready
+        attach_ready(self, sl, self.materials_note)
         open_result = QPushButton("Открыть папку результатов")
         open_result.clicked.connect(self.open_results_folder)
         result_layout.addWidget(open_result)
@@ -1668,6 +1670,7 @@ class Studio(QMainWindow):
         dash_layout.setSpacing(18)
         dash_title = QLabel('Рабочее пространство')
         dash_title.setObjectName('pageTitle')
+        self.dashboard_title = dash_title
         dash_layout.addWidget(dash_title)
         self.dashboard_subtitle = QLabel('Проекты, документы и задачи в одном месте')
         self.dashboard_subtitle.setObjectName('muted')
@@ -1677,20 +1680,20 @@ class Studio(QMainWindow):
         from project_panel import ProjectManagement
         self.management = ProjectManagement(self)
         dash_layout.addWidget(self.management.panel)
-        dash_layout.addWidget(QLabel('РАЗДЕЛЫ ПРОЕКТА'))
+        from sidebar_ui import section_label
+        dash_layout.addWidget(section_label('РАЗДЕЛЫ ПРОЕКТА'))
+        from home_page import SECTIONS
         dash_grid = QVBoxLayout()
-        for row in [
-            [('strategy','Стратегии','Цели, аудитория, KPI'),('plans','Планы и схемы','Дорожные карты и связи')],
-            [('calendar','Контент-планы','Публикации и сценарии'),('content','Обработка контента','Фото, видео, Reels')],
-            [('tasks','Задачи','Исполнение и сроки'),('analytics','Аналитика','Результаты и отчёты')]
-        ]:
+        self.dashboard_cards = {}
+        for i in range(0, len(SECTIONS), 2):
             h = QHBoxLayout()
-            for key,title,description in row:
+            for key,title,description in SECTIONS[i:i + 2]:
                 b = QPushButton(f'{title}\n{description}')
                 b.setObjectName('dashboardCard')
                 b.setMinimumHeight(98)
                 b.clicked.connect(lambda checked=False,k=key:self.show_section(k))
                 h.addWidget(b)
+                self.dashboard_cards[key] = (b, title, description)
             dash_grid.addLayout(h)
         dash_layout.addLayout(dash_grid)
         dash_layout.addStretch()
@@ -1798,22 +1801,29 @@ class Studio(QMainWindow):
         self.photo_tools_button.setToolTip('Цвет по эталону, LUT, удаление объектов, ИИ-правка в Kie')
         self.photo_tools_button.clicked.connect(lambda: self.open_photo_tools())
         sl.addWidget(self.photo_tools_button)
-        self.components_button = QPushButton('Проверить AI-компоненты')
+        # Checks and engines live in «Настройки»; the objects stay for the code that calls them.
+        self.components_button = QPushButton('Проверить AI-компоненты', sidebar)
         self.components_button.clicked.connect(self.check_components)
-        sl.addWidget(self.components_button)
-        self.engines_button=QPushButton('AI-движки · локально / облако')
+        self.components_button.hide()
+        self.engines_button=QPushButton('AI-движки · локально / облако', sidebar)
         self.engines_button.clicked.connect(self.show_engines)
-        sl.addWidget(self.engines_button)
+        self.engines_button.hide()
         self.cancel_ai_button = QPushButton('Остановить AI-обработку')
         self.cancel_ai_button.setEnabled(False)
+        self.cancel_ai_button.setVisible(False)
         self.cancel_ai_button.clicked.connect(self.cancel_modern)
         sl.addWidget(self.cancel_ai_button)
-        self.gpu_button = QPushButton('Проверить GPU')
+        self.gpu_button = QPushButton('Проверить GPU', sidebar)
         self.gpu_button.clicked.connect(self.check_gpu)
-        sl.addWidget(self.gpu_button)
+        self.gpu_button.hide()
         # Keep the project switcher and navigation at the top on every page.
         # Spare height is consumed only by this spacer, not by the project area.
         sl.addStretch(1)
+        self.settings_button = QPushButton('⚙  Настройки')
+        self.settings_button.setObjectName('navButton')
+        self.settings_button.setToolTip('Ключи и модели, голос, папки, оформление, диагностика')
+        self.settings_button.clicked.connect(lambda: self.open_settings())
+        sl.addWidget(self.settings_button)
         self.statusBar().showMessage(f'Версия {APP_VERSION} · Данные: {ROOT}')
         # 1.2: on a PC whose profile cannot run the local image editor (8 GB: RTX 2080)
         # the photo «AI-правка» starts on Kie, not on the tens-of-GB local model.
@@ -1835,7 +1845,9 @@ class Studio(QMainWindow):
                 return
         self.active_section = key
         if hasattr(self,'revise_ai_button'):self.revise_ai_button.setVisible(key in ('strategy','calendar'))
-        for name in ('reference_pick','photo_tools_button','components_button','engines_button','cancel_ai_button','gpu_button','materials_header','assets','import_button','materials_note'):
+        # Checks and engines live in «Настройки»; «Остановить» shows only while a job runs (1.2 UI step 2).
+        for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note',
+                     'ready_header','ready_list'):
             if hasattr(self, name):
                 getattr(self, name).setVisible(key == 'content')
         if self.current_project:
@@ -1863,7 +1875,7 @@ class Studio(QMainWindow):
             return
         if key == 'overview':
             self.section_stack.setCurrentIndex(2)
-            self.heading.setText('Главная · AI SMM Manager')
+            self.heading.setText('Главная')
             self.update_dashboard()
             self.highlight_navigation(key)
             return
@@ -2056,6 +2068,9 @@ class Studio(QMainWindow):
         self.ready_media.setWordWrap(True)
         self.ready_media.setSpacing(9)
         self.ready_media.setDragEnabled(True)
+        # Static movement switches drops off on the viewport: without this, files dragged from
+        # Explorer onto «Готовые материалы» went to the window behind and were lost.
+        self.ready_media.viewport().setAcceptDrops(True)
         self.ready_media.setContextMenuPolicy(Qt.CustomContextMenu)
         self.ready_media.customContextMenuRequested.connect(self.publication_media_menu)
         self.ready_media.currentItemChanged.connect(self.show_publication_selection)
@@ -2389,9 +2404,14 @@ class Studio(QMainWindow):
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
-        project_count,current_docs,current_name = self.core.data.counts(self.current_project)
-        self.dashboard_subtitle.setText('Активный проект: ' + current_name if current_name else 'Выбери проект слева.')
-        for label,value in [('Всего проектов',project_count),('Документы проекта',current_docs)]:
+        import home_page
+        data = home_page.summary(self.core.data, self.db, self.current_project)
+        self.dashboard_title.setText(data['name'] or 'Рабочее пространство')
+        self.dashboard_subtitle.setText('Что дальше, цифры проекта и его разделы' if data['name']
+                                        else 'Выберите проект слева или создайте новый кнопкой «+».')
+        for key, (button, title, description) in getattr(self, 'dashboard_cards', {}).items():
+            button.setText(home_page.card_text(key, title, description, data))
+        for label,value in home_page.metric_cards(data):
             card = QLabel(f'{label}\n\n{value}')
             card.setObjectName('metricCard')
             card.setMinimumHeight(94)
@@ -2399,32 +2419,32 @@ class Studio(QMainWindow):
         management=getattr(self,'management',None)
         if management is not None:management.refresh()
 
-    def apply_workspace_theme(self):
-        self.setStyleSheet('''
-        QMainWindow, QWidget { background: #0c0d0f; color: #e8eaed;
-            font-family: "Segoe UI"; font-size: 12px; }
-        QLabel#pageTitle { font-size: 25px; font-weight: 700; }
-        QLabel#muted { color: #969ba4; }
-        QLabel#metricCard { background: #1a1c20; border: 1px solid #26292d;
-            border-radius: 12px; padding: 14px; font-size: 15px; }
-        QPushButton { background: #1c1e22; border: 1px solid #2b2e33;
-            border-radius: 9px; padding: 9px 12px; text-align: left; }
-        QPushButton:hover { background: #292d31; border-color: #337c7b; }
-        QPushButton[active="true"] { background: #213b3a; border-color: #327b79; }
-        QPushButton#accentButton { background: #176b69; color: white;
-            font-weight: 600; text-align: center; }
-        QPushButton#dashboardCard { background: #1a1c20; border-radius: 13px;
-            padding: 17px; font-size: 15px; font-weight: 600; }
-        QPushButton#dashboardCard:hover { background: #203432; }
-        QLineEdit, QTextEdit, QPlainTextEdit, QListWidget, QComboBox {
-            background: #17191c; color: #e8eaed; border: 1px solid #303339;
-            border-radius: 8px; padding: 7px; selection-background-color: #176b69; }
-        QListWidget::item { padding: 7px; border-radius: 6px; }
-        QListWidget::item:selected { background: #24514f; }
-        QSplitter::handle { background: #24272b; }
-        QScrollBar { background: #151719; }
-        QStatusBar { color: #969ba4; }
-        ''')
+    def apply_workspace_theme(self, key=None):
+        import themes
+        self.theme_key = key if key in themes.THEMES else themes.saved_theme()
+        self.setStyleSheet(themes.stylesheet(self.theme_key))
+        bar = getattr(self, 'view_bar', None)
+        if bar is not None:
+            bar.setStyleSheet('')   # the window theme styles the view buttons
+        if getattr(self, 'chat', None) is not None and getattr(self, 'current_project', None):
+            self.redraw_chat()
+
+    def redraw_chat(self):
+        """Draw the conversation again in the current theme's bubble colours."""
+        from project_launch import chat_line
+        try:
+            messages = self.core.data.workspace(self.current_project).messages
+        except ValueError:
+            return
+        self.chat.clear()
+        for role, content, created_at in messages:
+            if role == 'user':
+                content = chat_line(content)
+            self.append_chat('Вы' if role == 'user' else 'AI', content, created_at)
+
+    def open_settings(self, page=None):
+        from settings_window import open_settings
+        return open_settings(self, page)
 
     def load_manager_documents(self):
         self.document_list.blockSignals(True)
@@ -3971,6 +3991,7 @@ class Studio(QMainWindow):
         self.modern_started_at=time.monotonic()
         self.modern_last_event='Запуск'
         self.cancel_ai_button.setEnabled(True)
+        self.cancel_ai_button.setVisible(True)
         self.modern_timer.start()
         self.ai_status.setText('Подготовка Qwen Image Edit…')
         self.append_chat('AI-менеджер',f'Qwen Image Edit 2509: {max_side}px, {steps} шагов, offload={offload}. Исходник сохранится; ускорение не гарантировано.')
@@ -3998,11 +4019,13 @@ class Studio(QMainWindow):
         self.batch_cancel()
         self.append_chat('Система','Останавливаю локальную задачу…')
         self.cancel_ai_button.setEnabled(False)
+        self.cancel_ai_button.setVisible(False)
         self.modern_worker.cancel()
 
     def modern_finished(self):
         self.modern_timer.stop()
         self.cancel_ai_button.setEnabled(False)
+        self.cancel_ai_button.setVisible(False)
         self.modern_worker=None
         self.modern_started_at=None
         self.ai_status.setText('Готов')
@@ -4134,8 +4157,7 @@ class Studio(QMainWindow):
 
     def add_result_version(self, path):
         self.result_versions.insert(0, str(path))
-        from media_names import friendly_name
-        self.result_list.insertItem(0, friendly_name(path))
+        self.result_list.insertItem(0, self.workspace_item(path))   # with its thumbnail
         self.result_list.setCurrentRow(0)
 
     def generation_done(self,path):
@@ -4374,7 +4396,9 @@ class Studio(QMainWindow):
             stamp = datetime.fromisoformat(str(created_at).replace('Z','+00:00')).astimezone().strftime('%H:%M:%S') if created_at else datetime.now().strftime('%H:%M:%S')
         except (ValueError, TypeError):
             stamp = datetime.now().strftime('%H:%M:%S')
-        background = '#204f52' if user else '#252d39'
+        import themes
+        colors = themes.palette(getattr(self, 'theme_key', None))
+        background = colors.user_bubble if user else colors.ai_bubble
         alignment = 'right' if user else 'left'
         if user:
             rendered = '<p style="margin:0;">' + html.escape(message).replace('\n', '<br>') + '</p>'
@@ -4390,8 +4414,8 @@ class Studio(QMainWindow):
         block = (f'<table width="100%" cellspacing="0" cellpadding="4"><tr>'
                  f'<td align="{alignment}"><table width="94%" cellspacing="0" cellpadding="12" '
                  f'bgcolor="{background}"><tr><td>'
-                 f'<p style="font-size:12px;color:#a8bdc8;margin:0 0 8px 0;"><b>{label}</b> · {stamp}</p>'
-                 f'<div style="font-size:14px;color:#f2f5f7;">{rendered}</div>'
+                 f'<p style="font-size:12px;color:{colors.bubble_meta};margin:0 0 8px 0;"><b>{label}</b> · {stamp}</p>'
+                 f'<div style="font-size:14px;color:{colors.bubble_text};">{rendered}</div>'
                  f'</td></tr></table></td></tr></table><p></p>')
         self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
         self.chat.insertHtml(block)
