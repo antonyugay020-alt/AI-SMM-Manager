@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-DOCUMENT_EXT = {'.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.pdf', '.pptx', '.rtf', '.srt', '.vtt'}
+DOCUMENT_EXT = {'.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.pdf', '.pptx', '.rtf', '.srt', '.vtt',
+                '.doc', '.xls'}
 MEDIA_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.tif', '.tiff',
              '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mp3', '.wav', '.m4a'}
 MAX_FILES = 3000
@@ -58,6 +59,8 @@ class IntakeItem:
     include: bool = True
     note: str = ''
     duplicate_of: Path | None = None
+    needs_ocr: bool = False         # a scan: its text is in pictures (1.3)
+    ocr_poor: bool = False          # recognised locally, but poorly: the cloud may read it again
 
     @property
     def name(self) -> str:
@@ -150,6 +153,9 @@ def extract_text(path, limit: int = TEXT_LIMIT) -> str:
                 if total >= limit:
                     break
             return '\n\n'.join(out)[:limit]
+        if ext in ('.doc', '.xls'):
+            from legacy_formats import read as read_legacy
+            return read_legacy(path, limit)
         if ext == '.rtf':
             raw = path.read_bytes()[:limit * 4].decode('latin-1', 'ignore')
             raw = re.sub(r"\\'([0-9a-f]{2})", lambda m: bytes([int(m.group(1), 16)]).decode('cp1251', 'ignore'), raw)
@@ -230,6 +236,10 @@ def scan(paths, *, limit: int = MAX_FILES) -> list[IntakeItem]:
             continue
         ext = path.suffix.lower()
         kind = 'document' if ext in DOCUMENT_EXT else 'media' if ext in MEDIA_EXT else 'other'
+        from ocr_reader import is_document_image
+        # A photo whose name says «скан», «договор», «прайс»… may be a paper: it stays a photo until its
+        # text is read well (1.3), so a product photo with such a name is never lost.
+        scan_photo = kind == 'media' and is_document_image(path)
         try:
             size = path.stat().st_size
             digest = _digest(path) if kind != 'other' else ''
@@ -242,10 +252,17 @@ def scan(paths, *, limit: int = MAX_FILES) -> list[IntakeItem]:
             item.note = f'Дубль файла {seen[digest].name}'
         elif digest:
             seen[digest] = path
+        if scan_photo:
+            item.needs_ocr = True
+            item.note = 'Возможно, фото документа: текст можно распознать'
         if kind == 'document':
             item.text = extract_text(path)
             item.target = classify_document(path.name, item.text)
-            if not item.text.strip():
+            if not item.text.strip() and ext == '.pdf':
+                item.needs_ocr = True
+                item.include = False
+                item.note = item.note or 'Скан: текст на картинках, нужно распознать'
+            elif not item.text.strip():
                 item.include = False
                 item.note = item.note or 'Не удалось прочитать текст'
         elif kind == 'other':
@@ -253,6 +270,39 @@ def scan(paths, *, limit: int = MAX_FILES) -> list[IntakeItem]:
             item.note = 'Формат не поддерживается'
         items.append(item)
     return items
+
+
+def ocr_items(items, read) -> int:
+    """Read the scans among ``items`` with ``read(path) -> Reading``; returns how many got text.
+
+    A scan read poorly keeps its text and is marked, so the owner can have it read again in the cloud.
+    """
+    got = 0
+    for item in items:
+        if not item.needs_ocr or item.duplicate_of is not None:
+            continue
+        photo = item.kind == 'media'
+        try:
+            reading = read(item.path)
+        except Exception as exc:
+            item.note = '' if photo else 'Скан не распознан: ' + str(exc)[:150]
+            item.needs_ocr = item.needs_ocr and not photo
+            continue
+        if not reading.text.strip() or (photo and reading.poor):
+            # A photo without readable text is an ordinary photo: it goes to the media as before.
+            item.note = '' if photo else 'На скане не найден текст'
+            item.needs_ocr = item.needs_ocr and not photo
+            continue
+        item.kind = 'document'
+        item.text = reading.text
+        item.target = classify_document(item.path.name, item.text)
+        item.include = True
+        item.needs_ocr = False
+        item.ocr_poor = reading.poor
+        item.note = ('Скан распознан плохо: проверьте текст или прочитайте через облако' if reading.poor
+                     else f'Скан распознан ({reading.pages} стр.)')
+        got += 1
+    return got
 
 
 MODEL_SYSTEM = ('Ты помогаешь SMM-менеджеру принять проект, который уже ведётся. Тебе дают список документов '

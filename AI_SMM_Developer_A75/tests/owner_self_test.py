@@ -61,6 +61,12 @@ VIDEO_KIE_TIMEOUT = 30 * 60  # Kling P90 is about 10 minutes; with the Wan fallb
 VIDEO_KIE_MIN_CREDITS = 80   # 3 s at 720p is 68 credits
 VIDEO_TIMEOUT = 12 * 60  # subtitles stop after 10 min, then one FFmpeg pass
 IDLE_FAIL_SECONDS = 20
+# 1.3: a month of work — two tasks the assistant does itself (one document, one answer) and one for the owner.
+MONTH_TASKS = ({'title': 'Продли контент-план на 2 недели', 'section': 'calendar'},
+               {'title': 'Подбери 10 хэштегов для поста про доставку лекарств', 'section': 'other'},
+               {'title': 'Снять сторис про доставку в субботу', 'section': 'tasks'})
+MONTH_ANSWER = 'Начни с завтрашнего дня, 3 поста в неделю, рубрики те же.'
+MONTH_TIMEOUT = 2 * TURN_TIMEOUT + 10 * 60
 MODAL_GUARD_MS = 3000
 # A step that blocks the window longer than this is recorded as hung.
 STEP_HANG_LIMIT = 20 * 60
@@ -74,6 +80,7 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'video_kie': TURN_TIMEOUT + VIDEO_KIE_TIMEOUT + HANG_MARGIN,
                     'advice': LOCAL_TIMEOUT + HANG_MARGIN,
                     'chat_actions': 7 * TURN_TIMEOUT + HANG_MARGIN,
+                    'month': MONTH_TIMEOUT + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
@@ -98,6 +105,7 @@ STEPS = (
     ('voice', '9', 'Голос: озвучка → распознавание → задание из речи'),
     ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
     ('advice', '10', '«Что дальше» и уведомление Windows'),
+    ('month', 'все', 'Месяц работы: задачи цепочкой, напоминания через 1–4 недели'),
     ('restart', '8', 'Перезапуск: всё на месте'),
     ('local', 'доп.', 'Запасной режим без облака (qwen3:8b)'),
     ('chat_models', 'доп.', 'Замер локальных моделей для чата'),
@@ -706,6 +714,7 @@ class Session:
         s.step('document_buttons', s.document_buttons, needs=('project',))
         s.step('intake', self.intake)
         s.step('advice', self.advice, needs=('project',))
+        s.step('month', self.month, needs=('project',))
         self.close()
 
 
@@ -1407,6 +1416,64 @@ class Session:
         require(items, 'панель «Что дальше» пустая')
         if not sent:
             details['_note'] = 'срочных пунктов нет — уведомление Windows не требовалось'
+        return details
+
+    def month(self, shots):
+        """1.3: tasks run as one chain (one price), then the advice a week, two and four weeks later."""
+        s = self
+        pid = s.state['pid']
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        import project_advisor as adv
+        import task_chain as tc
+        from assistant_tasks import add_tasks, list_tasks
+        add_tasks(s.db, pid, [dict(t) for t in MONTH_TASKS], source_turn='self_test_month')
+        s.studio.assistant.sync_tasks_document(pid)
+        calendars = {i for i, _t, _c in s.docs(pid, 'calendar')}
+        chain = s.studio.task_chain
+        card = {}
+
+        def chain_exec(dialog):
+            from PySide6.QtWidgets import QLabel
+            card['text'] = ' '.join(w.text() for w in dialog.findChildren(QLabel))
+            card['tasks'] = [t.title for t in dialog.selected()]
+            dialog.choice = tc.RUN
+        chain._exec = chain_exec
+        started = time.time()
+        chain.offer(pid)
+        s.pump(10)
+        require(card, 'карточка «Выполнить задачи» не открылась')
+        answered = []
+
+        def finished():
+            if chain.waiting is not None and not answered and not s.busy():
+                answered.append(s.send(MONTH_ANSWER))   # the assistant asked once: answer like the owner
+            return not chain.active
+        ok = s.wait(finished, MONTH_TIMEOUT, step=0.5)
+        status = {t['title']: t['status'] for t in list_tasks(s.db, pid, status=None)
+                  if t['title'] in {m['title'] for m in MONTH_TASKS}}
+        new_calendars = [t for i, t, _c in s.docs(pid, 'calendar') if i not in calendars]
+        today = date.today()
+        future = {}
+        for days in (7, 14, 28):
+            items = adv.advice(s.db, pid, today=today + timedelta(days=days))
+            future[f'через {days} дн.'] = [f'{a.level}: {a.text[:120]}' for a in items][:6]
+        s.studio.show_section('tasks')
+        s.pump(10)
+        shots.append(s.shot('month'))
+        details = {'карточка': card.get('text', '')[:600], 'задачи в карточке': card.get('tasks'),
+                   'статусы': status, 'новый контент-план': new_calendars,
+                   'ассистент переспросил': bool(answered), 'минут': round((time.time() - started) / 60, 1),
+                   'советы': future, 'чат': s.chat[-8:]}
+        require(ok, f'цепочка задач не закончилась за {MONTH_TIMEOUT // 60} мин')
+        require('Снять сторис' not in ' '.join(card.get('tasks') or []), 'съёмку ассистент взял себе')
+        require(status.get('Продли контент-план на 2 недели') == 'done' and new_calendars,
+                'контент-план не продлён цепочкой')
+        require(status.get('Подбери 10 хэштегов для поста про доставку лекарств') == 'done',
+                'задача «хэштеги» не выполнена')
+        require(status.get('Снять сторис про доставку в субботу') == 'todo', 'задача владельца изменила статус')
+        # The content plan covers two weeks: four weeks later «Что дальше» must ask for the next posts.
+        require(future['через 28 дн.'], 'через 4 недели «Что дальше» ничего не советует')
         return details
 
     def close(self):

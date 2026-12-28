@@ -68,6 +68,9 @@ class AssistantController:
         launcher = getattr(self.studio, 'launcher', None)
         if launcher is not None and launcher.owns(plan.turn_id):
             return True  # шаг «Запуска проекта» уже подтверждён карточкой комплекта
+        chain = getattr(self.studio, 'task_chain', None)
+        if chain is not None and chain.owns(plan.turn_id):
+            return True  # задача цепочки уже подтверждена карточкой «Выполнить задачи»
         op = plan.action['operation']
         from task_extraction import asks_to_add_tasks, task_from_utterance, is_single_task_request
         if (op == 'create_text' and plan.action.get('artifact_kind') == 'tasks'

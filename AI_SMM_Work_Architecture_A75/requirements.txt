@@ -11,3 +11,6 @@ openpyxl>=3.1,<4
 numpy>=1.24,<3
 onnxruntime>=1.17,<2
 pypdf>=5,<8
+olefile>=0.46,<1
+xlrd>=2.0,<3
+rapidocr>=3.10,<3.11

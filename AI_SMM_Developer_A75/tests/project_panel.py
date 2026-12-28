@@ -197,6 +197,10 @@ class ProjectManagement:
             launcher = getattr(s, 'launcher', None)
             if launcher is not None:
                 launcher.offer(s.current_project, force=True)
+        elif item.action == 'chain':
+            chain = getattr(s, 'task_chain', None)
+            if chain is not None:
+                chain.offer(s.current_project)
         elif item.action == 'ask':
             s.message.setPlainText(item.payload)
             s.send_message()
@@ -432,6 +436,85 @@ class IntakeDialog(QDialog):
         self.items, self.archive_posts, self.research_text = result
         self.fill_review()
         self.pages.setCurrentIndex(1)
+        self.offer_ocr()
+
+    # scans (1.3, decision Q36) --------------------------------------------
+    def _root(self):
+        return getattr(self.studio, 'data_root', None)
+
+    def offer_ocr(self):
+        """Scans found: read them on this PC (the model is downloaded once, with the owner's consent)."""
+        import ocr_reader
+        scans = [i for i in self.items if i.needs_ocr and i.duplicate_of is None]
+        root = self._root()
+        if not scans or root is None:
+            return False
+        if not ocr_reader.models_ready(root):
+            answer = QMessageBox.question(
+                self, 'Распознавание сканов',
+                f'Среди файлов есть сканы или фото документов: {len(scans)}.\n\n'
+                f'Скачать модель распознавания текста (около {ocr_reader.MODEL_MB} МБ, один раз)? '
+                'Распознавание идёт на вашем ПК, файлы никуда не отправляются.')
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        items = self.items
+
+        def work():
+            engine = ocr_reader.load_engine(root)
+            return intake.ocr_items(items, lambda path: ocr_reader.read_local(path, engine))
+
+        self._status('Распознаю сканы…')
+        self._run_ocr(work, 'Сканы распознаны')
+        return True
+
+    def _status(self, text):
+        self.scan_status.setText(text)
+        self.review_status.setText(text)
+
+    def _run_ocr(self, work, done_text):
+        self.apply_button.setEnabled(False)
+        self.job = _Job(work)
+
+        def finished(result, error):
+            self.apply_button.setEnabled(True)
+            self._status(('Ошибка распознавания: ' + error[:300]) if error else done_text)
+            self.fill_review()
+        self.job.done.connect(finished)
+        self.job.start()
+
+    def poor_scans(self):
+        return [i for i in self.items if i.kind == 'document' and (i.ocr_poor or i.needs_ocr)
+                and i.duplicate_of is None]
+
+    def read_in_cloud(self):
+        """Scans read poorly (or not at all) are read again by Claude through Kie, priced and agreed."""
+        import ocr_reader
+        scans = self.poor_scans()
+        if not scans:
+            return False
+        pages = sum(max(1, ocr_reader.cloud_pages(i.path)) for i in scans)
+        price = ocr_reader.cloud_estimate(pages)
+        answer = QMessageBox.question(
+            self, 'Прочитать сканы через облако',
+            f'Отправить {pages} стр. из {len(scans)} файлов в Claude через Kie.ai?\n\n'
+            f'Примерная цена: ${price:.2f}. Страницы уходят в облако только для распознавания.')
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+
+        def work():
+            got = 0
+            for item in scans:
+                text = ocr_reader.read_cloud(item.path)
+                if text.strip():
+                    item.text, item.include, item.needs_ocr, item.ocr_poor = text, True, False, False
+                    item.target = intake.classify_document(item.path.name, text)
+                    item.note = 'Скан прочитан через облако'
+                    got += 1
+            return got
+
+        self._status('Облако читает сканы…')
+        self._run_ocr(work, 'Сканы прочитаны через облако')
+        return True
 
     # page 2 ---------------------------------------------------------------
     def _review_page(self):
@@ -447,6 +530,9 @@ class IntakeDialog(QDialog):
         self.table.setColumnWidth(0, 52)
         self.table.setColumnWidth(2, 190)
         lay.addWidget(self.table, 2)
+        self.review_status = QLabel('')
+        self.review_status.setWordWrap(True)
+        lay.addWidget(self.review_status)
         lay.addWidget(QLabel('Пробелы и противоречия'))
         self.gaps_view = QPlainTextEdit()
         self.gaps_view.setReadOnly(True)
@@ -456,6 +542,10 @@ class IntakeDialog(QDialog):
         back.clicked.connect(lambda: self.pages.setCurrentIndex(0))
         row.addWidget(back)
         row.addStretch()
+        self.cloud_ocr_button = QPushButton('Прочитать плохие сканы через облако')
+        self.cloud_ocr_button.clicked.connect(self.read_in_cloud)
+        self.cloud_ocr_button.setVisible(False)
+        row.addWidget(self.cloud_ocr_button)
         self.apply_button = QPushButton('Принять проект')
         self.apply_button.setObjectName('accentButton')
         self.apply_button.clicked.connect(self.apply)
@@ -490,6 +580,12 @@ class IntakeDialog(QDialog):
             self.boxes.append(box)
             self.combos.append(combo)
         self.update_gaps()
+        try:
+            from cloud_credentials import get_api_key
+            has_key = bool(get_api_key('kie'))
+        except Exception:
+            has_key = False
+        self.cloud_ocr_button.setVisible(bool(self.poor_scans()) and has_key)
         for box, combo in zip(self.boxes, self.combos):
             box.toggled.connect(lambda *_: self.update_gaps())
             if combo is not None:
