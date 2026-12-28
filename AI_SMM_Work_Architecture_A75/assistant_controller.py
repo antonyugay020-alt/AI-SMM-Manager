@@ -29,6 +29,14 @@ def run_extraction(message, snapshot, plan, models):
         return {'tasks': [], 'requirements': [], 'error': str(exc)[:300]}
 
 
+def task_without_model(utterance, *, failed):
+    """The single task to save when the chat model failed on «добавь задачу …»; otherwise None."""
+    if not failed:
+        return None
+    from task_extraction import is_single_task_request, task_from_utterance
+    return task_from_utterance(utterance) if is_single_task_request(utterance) else None
+
+
 class AssistantController:
     def __init__(self, studio):
         self.studio = studio
@@ -161,6 +169,18 @@ class AssistantController:
         studio._dialogue_reply(reply, complete_turn=True)
         studio._record_dialogue_projection(studio.core.workspace(plan.project_id), plan.turn_id,
                                            status=status, side_effects=False)
+        studio.ai_status.setText('Готов')
+
+    def save_task_without_model(self, project_id, turn_id, task):
+        """«Добавь задачу …» when the chat model did not answer: the owner's words are the task."""
+        from assistant_tasks import add_tasks
+        studio = self.studio
+        add_tasks(studio.db, project_id, [task], source_turn=turn_id)
+        self.sync_tasks_document(project_id)
+        studio._dialogue_reply('Сохранено в «Задачи»: ' + task['title'] + '. (Модель чата не ответила вовремя, '
+                               'поэтому задача записана дословно по вашей фразе.)', complete_turn=True)
+        studio._record_dialogue_projection(studio.core.workspace(project_id), turn_id,
+                                           status='saved_to_tasks_without_model', side_effects=False)
         studio.ai_status.setText('Готов')
 
     def sync_tasks_document(self, project_id):

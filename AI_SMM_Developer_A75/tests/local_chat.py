@@ -140,6 +140,14 @@ def is_loaded(model, *, timeout=2):
     return any(n == wanted or n.split(':')[0] == wanted.split(':')[0] for n in names)
 
 
+def cold_start_seconds(model) -> float:
+    """Extra time a turn needs when its local chat model is not in memory yet (0 for a cloud model)."""
+    name = str(model or '')
+    if not _is_local(name):
+        return 0.0
+    return 0.0 if is_loaded(name) else float(COLD_EXTRA_TIMEOUT)
+
+
 def call_timeout(model, base):
     """More time for a call that first has to load the model from disk."""
     return base if is_loaded(model) else base + COLD_EXTRA_TIMEOUT

@@ -149,23 +149,39 @@ _STRATEGY = re.compile(r'стратеги', re.IGNORECASE)
 _CALENDAR = re.compile(r'контент[-\s]?план|календар|план\s+публикац|рубрикатор', re.IGNORECASE)
 
 
+# A document named only as the basis of another («контент-план по нашей стратегии», «опираясь на
+# контент-план») is not asked for itself (review 28.12.2026).
+_BASIS = re.compile(r'(?<!\w)(?:по|на\s+основе|на\s+базе|согласно|опираясь\s+на|исходя\s+из|в\s+рамках|'
+                    r'с\s+учётом|с\s+учетом|под)\s+(?:\w+\s+){0,2}?'
+                    r'(?:стратеги\w*|контент[-\s]?план\w*|календар\w*|план\w*\s+публикац\w*|рубрикатор\w*)',
+                    re.IGNORECASE)
+
+
+def _without_basis(text: str) -> str:
+    return _BASIS.sub(' ', text)
+
+
 def asks_for_bundle(utterance) -> bool:
     """True when the owner's own words ask for the strategy-and-calendar set, not a single document."""
     text = str(utterance or '')
     if _BUNDLE_WORDS.search(text):
         return True
+    text = _without_basis(text)
     return bool(_STRATEGY.search(text) and _CALENDAR.search(text))
 
 
 def names_one_document(utterance) -> bool:
     """The owner named exactly one of strategy / calendar and did not ask for the set."""
     text = str(utterance or '')
-    return (not asks_for_bundle(text)) and bool(_STRATEGY.search(text)) != bool(_CALENDAR.search(text))
+    if asks_for_bundle(text):
+        return False
+    text = _without_basis(text)
+    return bool(_STRATEGY.search(text)) != bool(_CALENDAR.search(text))
 
 
 def single_document_kind(utterance, model_kind):
     """The one document the owner asked for when a bundle was not asked for."""
-    text = str(utterance or '')
+    text = _without_basis(str(utterance or ''))
     if _CALENDAR.search(text):
         return 'calendar'
     if _STRATEGY.search(text):
