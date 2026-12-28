@@ -398,7 +398,7 @@ class PhotoToolsDialog(QDialog):
         layout.addWidget(self.kie_price)
         self.kie_button = QPushButton('Отправить в Kie…')
         self.kie_button.setObjectName('accentButton')
-        self.kie_button.clicked.connect(self.run_kie)
+        self.kie_button.clicked.connect(lambda _checked=False: self.run_kie())
         layout.addWidget(self.kie_button)
         self._show_price()
         return page
@@ -554,6 +554,12 @@ class PhotoToolsDialog(QDialog):
 
     def _failed(self, message):
         self.status.setText('Не выполнено: ' + message)
+        finish = getattr(self, '_unattended', None)
+        if finish is not None:              # a chain task: report to the chain, no window to click
+            self._unattended = None
+            finish(False, message)
+            self._close_now()
+            return
         QMessageBox.warning(self, 'Фото-инструменты', message)
 
     def _progress(self, done, total):
@@ -617,14 +623,15 @@ class PhotoToolsDialog(QDialog):
                                 'Если остались следы — закрасьте их и повторите.')
         self._start(work, done, 'Убираю объект…')
 
-    def run_kie(self):
+    def run_kie(self, *, approved=None, after=None):
+        """``approved``: a price already approved (a task chain); ``after`` runs once the edit is in."""
         prompt = self.kie_prompt.toPlainText().strip()
         if not prompt:
             QMessageBox.information(self, 'ИИ-правка', 'Опишите, что изменить на фото.')
             return
         price = pt.kie_edit_price()
         shown = f'${price:.2f}' if price is not None else 'неизвестна (спишется по тарифу Kie)'
-        answer = QMessageBox.question(
+        answer = QMessageBox.StandardButton.Yes if approved is not None else QMessageBox.question(
             self, 'Платная правка в Kie.ai',
             f'Отправить фото в Kie.ai ({pt.KIE_EDIT_MODEL})?\n\nПримерная цена: {shown}\n'
             'Фото хранится у Kie около 3 дней. Результат сохранится как новая версия, оригинал не меняется.')
@@ -645,6 +652,8 @@ class PhotoToolsDialog(QDialog):
         def done(picture):
             self._push(picture)
             self.status.setText('ИИ-правка готова. Проверьте результат и сохраните версию.')
+            if after is not None:
+                after()
         self._start(work, done, 'Kie обрабатывает фото… обычно до минуты')
 
     def save_version(self):
@@ -654,14 +663,53 @@ class PhotoToolsDialog(QDialog):
             final = self.manual.apply_to(final)
         if not self.undo and not self.color_pending() and not self.manual.pending():
             QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.')
-            return
+            return None
         try:
             path = save_project_result(self.studio, self.project_id, final)
         except Exception as exc:
             QMessageBox.warning(self, 'Сохранить версию', 'Версия не сохранена: ' + str(exc))
-            return
+            return None
         self.saved.emit(path)
         self.status.setText('Сохранено: ' + Path(path).name)
+        return path
+
+    # ------------------------------------------------------------ a task chain (1.4)
+    def run_unattended(self, chain, finish):
+        """Apply the plan and save the version without the owner: colour at once; the Kie edit only
+        within the chain's approved price. Removing an object needs the brush, so it is left to the owner.
+        ``finish(ok, reason)`` is called once."""
+        tools = [st.tool for st in (self.plan.steps if self.plan else [])]
+        if 'photo_remove' in tools:
+            finish(False, 'убрать объект можно только выделив его кистью в «Фото-инструментах»')
+            self._close_now()
+            return
+        self._unattended = finish
+
+        def save():
+            if self._unattended is None:
+                return
+            self._unattended = None
+            if not self.color_pending() and not self.undo and not self.manual.pending():
+                finish(False, 'по описанию задачи нечего изменить в фото')
+                self._close_now()
+                return
+            path = self.save_version()
+            finish(bool(path), '' if path else 'версия не сохранилась')
+            self._close_now()
+        if 'photo_generative' in tools:
+            price = pt.kie_edit_price()
+            if price is None or not chain.covers(price):
+                self._unattended = None
+                finish(False, 'цена ИИ-правки неизвестна или выше одобренной оценки задачи')
+                self._close_now()
+                return
+            self.run_kie(approved=price, after=save)
+            return
+        save()
+
+    def _close_now(self):
+        """Close after an unattended run: its job has already delivered its result."""
+        QDialog.reject(self)
 
     def reject(self):
         if self.job is not None and self.job.isRunning():
@@ -726,6 +774,12 @@ def route_instruction(studio, text, *, models_dir, use_reference=None, steps=Non
     dialog = open_tools(studio, models_dir=models_dir, tab=tab, prompt=text, use_reference=use_reference, plan=plan)
     if dialog is None:
         return False
+    chain = getattr(studio, 'task_chain', None)
+    if chain is not None and chain.owns(getattr(studio, 'task_dialogue_turn_id', None)):
+        # 1.4: a task of «Выполнить задачи» is applied and saved here, the chain waits for it.
+        studio.append_chat('AI-менеджер', 'Выполняю по плану: ' + mc.describe_plan(plan.steps))
+        dialog.run_unattended(chain, chain.media_started())
+        return True
     lines = ['Открыл «Фото-инструменты». План по вашей просьбе:', mc.describe_plan(plan.steps)]
     if len(runnable) < len(plan.steps):
         lines.append('Для ИИ-правки нужен ключ Kie.ai: «AI-движки» → «Ключи API и расходы».')

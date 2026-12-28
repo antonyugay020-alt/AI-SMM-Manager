@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from datetime import date
 from pathlib import Path
 from unittest import mock
@@ -100,6 +101,19 @@ class ChainStudio(FakeStudio):
             def workspace(self, pid):
                 return outer.folder
         self.core = Core()
+        # «Обработка контента»: the files and the edited one (1.4: a media task selects its file).
+        self.asset_paths, self.working_sources = [], []
+        self.source = SimpleNamespace(path=None)
+
+        class Sources:
+            def setCurrentRow(self, row):
+                outer.source.path = outer.working_sources[row]
+        self.source_list = Sources()
+
+    def add_working_sources(self, paths):
+        for path in paths:
+            if path not in self.working_sources:
+                self.working_sources.append(path)
 
     def operation(self, op):
         path = self.folder / 'drafts' / f'dialogue_turn_{self.task_dialogue_turn_id}.json'
@@ -187,7 +201,10 @@ class Queue(unittest.TestCase):
     def test_paid_step_within_and_over_the_estimate(self):
         rows = [dict(task('Первые 3 секунды видео в стиле мультфильма', 'media'), id=9)]
         mine, _ = tc.plan_chain(rows)
-        self.chain.start('p1', mine)
+        clip = Path(self.tmp.name) / 'clip.mp4'
+        clip.write_bytes(b'v')
+        from dataclasses import replace
+        self.chain.start('p1', [replace(mine[0], media=str(clip))])
         self.assertTrue(self.chain.covers(1.0))
         self.assertIn('в пределах одобренной оценки', self.studio.chat[-1][1])
         self.assertFalse(self.chain.covers(1.2))
@@ -213,7 +230,7 @@ class Queue(unittest.TestCase):
 
             def selected(self):
                 return self.mine[1:]
-        with mock.patch.object(tc, 'make_dialog', lambda text, mine, parent=None: Dialog(mine)), \
+        with mock.patch.object(tc, 'make_dialog', lambda text, mine, parent=None, **kw: Dialog(mine)), \
                 mock.patch.object(self.chain, '_exec', lambda d: None):
             self.chain.offer('p1')
         self.assertEqual(self.studio.sent, ['Подбери хэштеги для поста про витамины'])

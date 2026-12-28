@@ -18,6 +18,10 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+# A photo turns into a document only with this many letters read well (1.4: photos are also picked
+# by their look, so a shop sign or a price tag must not make a product photo a document).
+MIN_OCR_LETTERS = 40
+
 DOCUMENT_EXT = {'.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.pdf', '.pptx', '.rtf', '.srt', '.vtt',
                 '.doc', '.xls'}
 MEDIA_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.tif', '.tiff',
@@ -236,10 +240,10 @@ def scan(paths, *, limit: int = MAX_FILES) -> list[IntakeItem]:
             continue
         ext = path.suffix.lower()
         kind = 'document' if ext in DOCUMENT_EXT else 'media' if ext in MEDIA_EXT else 'other'
-        from ocr_reader import is_document_image
-        # A photo whose name says «скан», «договор», «прайс»… may be a paper: it stays a photo until its
-        # text is read well (1.3), so a product photo with such a name is never lost.
-        scan_photo = kind == 'media' and is_document_image(path)
+        from ocr_reader import is_document_image, looks_like_document
+        # A photo whose name says «скан», «договор», «прайс»… or that looks like a page (1.4) may be a
+        # paper: it stays a photo until its text is read well, so a product photo is never lost.
+        scan_photo = kind == 'media' and (is_document_image(path) or looks_like_document(path))
         try:
             size = path.stat().st_size
             digest = _digest(path) if kind != 'other' else ''
@@ -288,7 +292,8 @@ def ocr_items(items, read) -> int:
             item.note = '' if photo else 'Скан не распознан: ' + str(exc)[:150]
             item.needs_ocr = item.needs_ocr and not photo
             continue
-        if not reading.text.strip() or (photo and reading.poor):
+        letters = len(re.findall(r'\w', reading.text))
+        if not reading.text.strip() or (photo and (reading.poor or letters < MIN_OCR_LETTERS)):
             # A photo without readable text is an ordinary photo: it goes to the media as before.
             item.note = '' if photo else 'На скане не найден текст'
             item.needs_ocr = item.needs_ocr and not photo

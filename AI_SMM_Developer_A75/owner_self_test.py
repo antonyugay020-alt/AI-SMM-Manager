@@ -81,13 +81,15 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'advice': LOCAL_TIMEOUT + HANG_MARGIN,
                     'chat_actions': 7 * TURN_TIMEOUT + HANG_MARGIN,
                     'month': MONTH_TIMEOUT + HANG_MARGIN,
+                    'media_chain': 2 * TURN_TIMEOUT + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
 # Выборочный прогон (по умолчанию): только то, что новое в этой версии, чтобы не платить повторно
 # за уже проверенное. Полный прогон — ключ --full.
-FOCUS_VERSION = '1.3'
-FOCUS_STEPS = ('intake', 'month')
-FOCUS_COST_USD = 0.17   # «Месяц работы»: один документ через Kie; «Принять проект» и сканы — на ПК
+FOCUS_VERSION = '1.4'
+FOCUS_STEPS = ('intake', 'media_chain')
+FOCUS_COST_USD = 0.0    # 1.4: подбор фото и цвет — на ПК, «Принять проект» и сканы — на ПК
+MEDIA_TASK = 'Сделай фото витрины теплее и ярче'
 SCAN_TEXT = ('ПРАЙС-ЛИСТ АПТЕКИ', 'Витамин С 500 мг — 320 руб.', 'Термометр электронный — 450 руб.',
              'Доставка по району за 2 часа')
 
@@ -114,6 +116,7 @@ STEPS = (
     ('intake', '10', '«Принять проект»: файлы, архив Instagram, рассказ'),
     ('advice', '10', '«Что дальше» и уведомление Windows'),
     ('month', 'все', 'Месяц работы: задачи цепочкой, напоминания через 1–4 недели'),
+    ('media_chain', 'все', 'Фото-задача цепочкой: файл подобран сам, обработан и сохранён без кликов'),
     ('restart', '8', 'Перезапуск: всё на месте'),
     ('local', 'доп.', 'Запасной режим без облака (qwen3:8b)'),
     ('chat_models', 'доп.', 'Замер локальных моделей для чата'),
@@ -406,6 +409,44 @@ def scan_image(path: Path) -> bool:
     return font is not None
 
 
+TABLE_ROWS = (('Товар', 'Упаковка', 'Цена'), ('Витамин С', '30 таблеток', '320'),
+              ('Термометр', '1 шт.', '450'), ('Бинт', '5 м', '90'))
+PAGE_TEXT = ('Договор поставки № 14', 'Поставщик обязуется поставлять витамины и средства',
+             'гигиены в аптеки сети «Здоровье рядом» ежемесячно.', 'Срок действия договора — 12 месяцев.')
+
+
+def _font(size):
+    from PIL import ImageFont
+    for name in ('arial.ttf', 'Arial.ttf', 'DejaVuSans.ttf'):
+        for folder in (Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts', Path('/usr/share/fonts/truetype/dejavu')):
+            try:
+                return ImageFont.truetype(str(folder / name), size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def table_scan(path: Path):
+    """A price list with three columns (1.4: the table must come back as a table)."""
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (1500, 700), 'white')
+    draw, font = ImageDraw.Draw(image), _font(44)
+    for i, row in enumerate(TABLE_ROWS):
+        for j, cell in enumerate(row):
+            draw.text((60 + j * 500, 60 + i * 150), cell, fill='black', font=font)
+    image.save(path)
+
+
+def page_photo(path: Path):
+    """A phone photo of a page: greyish paper, no telling file name (1.4: found by its look)."""
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (1200, 1600), (232, 229, 222))
+    draw, font = ImageDraw.Draw(image), _font(40)
+    for i, line in enumerate(PAGE_TEXT):
+        draw.text((80, 120 + i * 90), line, fill=(25, 25, 25), font=font)
+    image.save(path, quality=90)
+
+
 def make_intake_folder(root: Path) -> tuple[Path, Path]:
     from PIL import Image
     folder = root / 'Аптека — старые материалы'
@@ -422,6 +463,8 @@ def make_intake_folder(root: Path) -> tuple[Path, Path]:
     (folder / 'Документы' / 'Бриф 2024.doc').write_bytes(fx.sample(fx.BRIEF_DOC))
     (folder / 'Документы' / 'отчёт сентябрь.xls').write_bytes(fx.sample(fx.REPORT_XLS))
     scan_image(folder / 'Документы' / 'скан прайса.png')
+    table_scan(folder / 'Документы' / 'прайс таблица.png')
+    page_photo(folder / 'IMG_20261203_101512.jpg')
     (folder / 'Фото').mkdir(exist_ok=True)
     Image.new('RGB', (320, 240), (60, 140, 90)).save(folder / 'Фото' / 'витрина.jpg')
     shutil.copyfile(folder / 'Фото' / 'витрина.jpg', folder / 'Фото' / 'витрина (копия).jpg')
@@ -753,6 +796,7 @@ class Session:
         s.step('intake', self.intake)
         s.step('advice', self.advice, needs=('project',))
         s.step('month', self.month, needs=('project',))
+        s.step('media_chain', self.media_chain, needs=('project',))
         self.close()
 
 
@@ -1466,6 +1510,9 @@ class Session:
         scan = by_name.get('скан прайса.png')
         scan_text = (scan.text if scan else '') or ''
         legacy = {n: bool(by_name.get(n) and by_name[n].text.strip()) for n in ('Бриф 2024.doc', 'отчёт сентябрь.xls')}
+        table = by_name.get('прайс таблица.png')
+        table_text = (table.text if table else '') or ''
+        page = by_name.get('IMG_20261203_101512.jpg')
         rows = dlg.table.rowCount()
         gaps = dlg.gaps_view.toPlainText()
         shots.append(s.shot('intake_review', dlg))
@@ -1478,19 +1525,29 @@ class Session:
         details = {'итог': {k: (len(v) if isinstance(v, list) else v) for k, v in (result or {}).items()
                          if k != 'report'},
                    'разбор, с': scan_seconds, 'строк в таблице': rows, 'пробелы': gaps[:600],
-                   'документы': docs, 'оригиналы не тронуты': len(originals) == 8,
+                   'документы': docs, 'оригиналы не тронуты': len(originals) == 10,
+                   'таблица со скана': table_text[:400],
+                   'фото страницы': {'раздел': getattr(page, 'kind', None),
+                                     'текст': ((page.text if page else '') or '')[:200]},
                    '.doc и .xls прочитаны': legacy, 'распознавание': ocr_status,
                    'скан': {'раздел': getattr(scan, 'kind', None), 'текст': scan_text[:300],
                             'плохо': getattr(scan, 'ocr_poor', None)}}
-        require(rows >= 8, f'в таблице разбора {rows} строк из 9 материалов')
+        require(rows >= 10, f'в таблице разбора {rows} строк из 11 материалов')
         require(report, 'нет «Отчёта о приёме проекта»')
-        require(len(originals) == 8, 'оригиналы изменены')
+        require(len(originals) == 10, 'оригиналы изменены')
         require(all(legacy.values()), 'не прочитан файл: ' + ', '.join(n for n, ok in legacy.items() if not ok))
         found = [w for w in ('ПРАЙС', 'Витамин', 'Термометр', 'Доставка') if w.lower() in scan_text.lower()]
         details['скан: найдены слова'] = found
+        notes = []
         if not scan or scan.kind != 'document' or len(found) < 2:
+            notes.append('скан не распознан как документ: ' + (ocr_status or 'нет ответа распознавания'))
+        if '| Витамин' not in table_text or '320' not in table_text:
+            notes.append('таблица со скана не собрана в таблицу')
+        if not page or page.kind != 'document' or 'Договор' not in (page.text or ''):
+            notes.append('фото страницы без говорящего имени не распознано как документ')
+        if notes:
             details['_status'] = 'warn'
-            details['_note'] = 'скан не распознан как документ: ' + (ocr_status or 'нет ответа распознавания')
+            details['_note'] = '; '.join(notes)
         return details
 
     def advice(self, shots):
@@ -1569,6 +1626,58 @@ class Session:
         # The plan was extended by two weeks: a week later it still has posts ahead.
         require(not any('нет публикаций на будущее' in a for a in future['через 7 дн.']),
                 'через неделю «Что дальше» не видит продлённых недель контент-плана')
+        return details
+
+    def media_chain(self, shots):
+        """1.4: a photo task finds its photo among the project's files and is done without a click."""
+        s = self
+        pid = s.state['pid']
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        from PIL import Image, ImageDraw
+        folder = s.run_dir / 'media' / 'chain'
+        folder.mkdir(parents=True, exist_ok=True)
+        shop = folder / 'витрина_аптеки.jpg'
+        image = Image.new('RGB', (960, 720), (150, 160, 175))
+        ImageDraw.Draw(image).rectangle((200, 200, 760, 600), fill=(90, 110, 140))
+        image.save(shop, quality=92)
+        team = folder / 'команда.jpg'
+        Image.new('RGB', (960, 720), (120, 140, 110)).save(team, quality=92)
+        s.studio.show_section('content')
+        s.pump(6)
+        s.studio.import_asset_paths([str(shop), str(team)])
+        require(s.wait(lambda: len(s.studio.asset_paths) >= 2, 60), 'фото не импортировались в проект')
+        before = s.results_count()
+        from assistant_tasks import add_tasks, list_tasks
+        import task_chain as tc
+        add_tasks(s.db, pid, [{'title': MEDIA_TASK, 'section': 'media'}], source_turn='self_test_media')
+        chain = s.studio.task_chain
+        card = {}
+
+        def chain_exec(dialog):
+            from PySide6.QtWidgets import QLabel
+            card['text'] = ' '.join(w.text() for w in dialog.findChildren(QLabel))
+            chosen = dialog.selected()
+            card['tasks'] = [t.title for t in chosen]
+            card['file'] = next((Path(t.media).name for t in chosen if t.media), '')
+            dialog.choice = tc.RUN
+        chain._exec = chain_exec
+        started = time.time()
+        chain.offer(pid)
+        s.pump(10)
+        require(card, 'карточка «Выполнить задачи» не открылась')
+        ok = s.wait(lambda: not chain.active, TURN_TIMEOUT, step=0.5)
+        status = {t['title']: t['status'] for t in list_tasks(s.db, pid, status=None) if t['title'] == MEDIA_TASK}
+        after = s.results_count()
+        shots.append(s.shot('media_chain'))
+        details = {'карточка': card.get('text', '')[:500], 'выбран файл': card.get('file'),
+                   'статус': status.get(MEDIA_TASK), 'новых версий': after - before,
+                   'окна программы': list(s.messages), 'минут': round((time.time() - started) / 60, 1),
+                   'чат': s.chat[-6:]}
+        require(card.get('file') == shop.name, f'выбран не тот файл: {card.get("file") or "никакой"}')
+        require(ok, 'цепочка не закончилась')
+        require(status.get(MEDIA_TASK) == 'done', 'фото-задача не выполнена')
+        require(after > before, 'новая версия фото не сохранилась')
         return details
 
     def close(self):
@@ -1962,8 +2071,9 @@ def orchestrate(args) -> int:
     if focused:
         print(f'\nВыборочный прогон {FOCUS_VERSION}: только новое — ' + ', '.join(TITLES[k][1] for k in FOCUS_STEPS)
               + '. Уже проверенное не повторяется (полный прогон: RUN_SELF_TEST.cmd --full).')
-        print(f'Примерная стоимость прогона: ${FOCUS_COST_USD:.2f}'.replace('.', ',')
-              + ' (Kie); распознавание сканов — на вашем ПК, бесплатно.')
+        print((f'Примерная стоимость прогона: ${FOCUS_COST_USD:.2f}'.replace('.', ',') + ' (Kie)'
+               if FOCUS_COST_USD else 'Стоимость прогона: бесплатно, всё выполняется на вашем ПК.')
+              + ' Распознавание сканов — на вашем ПК.')
         print('Время: 10–30 минут. Компьютер можно не трогать; окно программы будет работать само.')
     else:
         print('\nПримерная стоимость прогона:', cost_estimate(info))

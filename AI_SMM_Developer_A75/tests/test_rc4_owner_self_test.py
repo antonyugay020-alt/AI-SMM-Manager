@@ -113,7 +113,7 @@ class ReportTests(unittest.TestCase):
             media = st.make_media(Path(tmp))
             self.assertTrue(media['photo'].is_file() and media['reference'].is_file())
             folder, archive = st.make_intake_folder(Path(tmp))
-            self.assertEqual(len([p for p in folder.rglob('*') if p.is_file()]), 8)   # 1.3: + .doc, .xls and a scan
+            self.assertEqual(len([p for p in folder.rglob('*') if p.is_file()]), 10)   # 1.3: + .doc, .xls, scan; 1.4: + table scan, page photo
             import project_intake as pi
             self.assertIn('Бриф', pi.extract_text(folder / 'Документы' / 'Бриф аптеки.docx'))
             self.assertTrue(zipfile.is_zipfile(archive))
