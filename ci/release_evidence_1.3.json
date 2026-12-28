@@ -1,0 +1,70 @@
+{
+  "source_fingerprint": "4e76fb72bcaba7ee198dd8b8a127040e1288fde3a99ec235129ab1786bef0fc4",
+  "tested_at": "2026-12-28T22:25:05+05:00",
+  "version": "1.3",
+  "tested_candidate": "1.3-rc2",
+  "tested_commit": "5874bbbc48dc5b9178069fa8cdaf4f5e5c66473c",
+  "note": "Исходники 1.3 = 1.3-rc3 + номер версии, описание выпуска и QA_EVIDENCE. Выборочный автотест владельца 1.3-rc2 28.12.2026 на RTX 2080: intake и month PASS, сессия код 0. Остальное не менялось: полный автотест 1.2-rc12 22/22. Исправление rc3 (план по неделям) проверено на базе этого прогона.",
+  "checks": {
+    "regression_linux_windows": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/regression_linux_windows.md",
+      "note": "CI 4+4 шарда и gate зелёные на PR 66–68; release.yml повторяет регрессию на коммите выпуска"
+    },
+    "graph_links": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/graph_links.md",
+      "note": "graphify cycles: циклов нет; вызывающие изменённых в 1.3 символов проверены"
+    },
+    "owner_project_brief": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_strategy": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_plan_diagram": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_content_plan": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_post_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3 (кроме чтения плана по неделям, проверено на базе прогона 1.3-rc2); PASS по автотесту 1.2-rc12"
+    },
+    "owner_package": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_restart": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_voice_and_text": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.3; PASS по автотесту 1.2-rc12"
+    },
+    "owner_project_intake": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.10 PASS; выборочный автотест 1.3-rc2: .doc, .xls, скан PASS"
+    }
+  }
+}
