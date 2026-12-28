@@ -126,3 +126,65 @@ class MonthStep(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SelectiveRun(unittest.TestCase):
+    """The owner pays only for what is new: by default the self-test runs the focus steps."""
+
+    def args(self, *argv):
+        return st.parse(list(argv))
+
+    def test_default_is_the_focus_and_one_session(self):
+        args = self.args()
+        self.assertFalse(args.full)
+        args.only = set(st.FOCUS_STEPS)
+        self.assertEqual(st.session_plan(args), ((1, 3 * 3600),))
+        self.assertEqual(set(st.FOCUS_STEPS), {'intake', 'month'})
+        self.assertLess(st.FOCUS_COST_USD, 0.5)
+
+    def test_full_run_keeps_both_sessions(self):
+        self.assertEqual(len(st.session_plan(self.args('--full'))), 2)
+        self.assertEqual(st._session_cmd(self.args('--only', 'intake,month'), Path('r'), 1)[-2:],
+                         ['--only', 'intake,month'])
+
+    def test_orchestrate_asks_no_paid_extras_in_a_selective_run(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.args('--home', tmp, '--no-open')
+            seen = {}
+
+            def fake_child(cmd, env, log, timeout):
+                seen.setdefault('cmds', []).append(cmd)
+                return 0
+            with mock.patch.object(st, 'preflight', return_value={'claude_key': True, 'version': 'x'}), \
+                    mock.patch.object(st, 'fetch_assets', side_effect=AssertionError('no downloads')), \
+                    mock.patch.object(st, 'run_child', fake_child), \
+                    mock.patch('builtins.input', side_effect=['д']) as asked, \
+                    mock.patch.object(st, 'write_report', return_value=Path(tmp) / 'r.html'), \
+                    mock.patch.object(st, 'pack', return_value=Path(tmp) / 'r.zip'):
+                st.orchestrate(args)
+            self.assertEqual(asked.call_count, 1)        # only «Начать?», not the 34 GB chat models
+            self.assertEqual(len(seen['cmds']), 1)        # no restart session
+            self.assertIn('intake,month', seen['cmds'][0])
+            run = next(Path(tmp, 'self_test').iterdir())
+            state = json.loads((run / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['only'], ['intake', 'month'])
+
+    def test_needs_project(self):
+        session = SimpleNamespace()
+        self.assertFalse(st.Session.needs_project(session, {'intake'}))
+        self.assertTrue(st.Session.needs_project(session, {'intake', 'month'}))
+
+
+class IntakeSamples(unittest.TestCase):
+    def test_folder_has_old_formats_and_a_scan(self):
+        import project_intake as intake
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, archive = st.make_intake_folder(Path(tmp))
+            items = {i.name: i for i in intake.scan([folder])}
+            self.assertEqual(len([p for p in folder.rglob('*') if p.is_file()]), 8)
+            self.assertIn('Советы фармацевта', items['Бриф 2024.doc'].text)
+            self.assertIn('Ноябрь', items['отчёт сентябрь.xls'].text)
+            scan = items['скан прайса.png']
+            self.assertTrue(scan.needs_ocr)
+            self.assertEqual(scan.kind, 'media')   # a document only once its text is read

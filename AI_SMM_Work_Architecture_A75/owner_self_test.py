@@ -83,6 +83,14 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'month': MONTH_TIMEOUT + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
+# Выборочный прогон (по умолчанию): только то, что новое в этой версии, чтобы не платить повторно
+# за уже проверенное. Полный прогон — ключ --full.
+FOCUS_VERSION = '1.3'
+FOCUS_STEPS = ('intake', 'month')
+FOCUS_COST_USD = 0.17   # «Месяц работы»: один документ через Kie; «Принять проект» и сканы — на ПК
+SCAN_TEXT = ('ПРАЙС-ЛИСТ АПТЕКИ', 'Витамин С 500 мг — 320 руб.', 'Термометр электронный — 450 руб.',
+             'Доставка по району за 2 часа')
+
 # Шаги отчёта: (id, № чек-листа, название).  Порядок = порядок в отчёте.
 STEPS = (
     ('preflight', '0', 'Оборудование, ключи и модели'),
@@ -375,6 +383,29 @@ def docx_bytes(paragraphs):
     return buf.getvalue()
 
 
+def scan_image(path: Path) -> bool:
+    """A photo of a price list with Russian text, drawn with a Windows font (Arial)."""
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.new('RGB', (1400, 700), 'white')
+    draw = ImageDraw.Draw(image)
+    font = None
+    for name in ('arial.ttf', 'Arial.ttf', 'DejaVuSans.ttf'):
+        for folder in (Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts', Path('/usr/share/fonts/truetype/dejavu')):
+            try:
+                font = ImageFont.truetype(str(folder / name), 48)
+                break
+            except OSError:
+                continue
+        if font is not None:
+            break
+    if font is None:
+        font = ImageFont.load_default()
+    for i, line in enumerate(SCAN_TEXT):
+        draw.text((60, 60 + i * 140), line, fill='black', font=font)
+    image.save(path)
+    return font is not None
+
+
 def make_intake_folder(root: Path) -> tuple[Path, Path]:
     from PIL import Image
     folder = root / 'Аптека — старые материалы'
@@ -387,6 +418,10 @@ def make_intake_folder(root: Path) -> tuple[Path, Path]:
         encoding='utf-8')
     (folder / 'Документы' / 'отчёт октябрь.md').write_text('# Отчёт за октябрь\nОхват 9 800, ER 2,7%\n',
                                                            encoding='utf-8')
+    import self_test_fixtures as fx
+    (folder / 'Документы' / 'Бриф 2024.doc').write_bytes(fx.sample(fx.BRIEF_DOC))
+    (folder / 'Документы' / 'отчёт сентябрь.xls').write_bytes(fx.sample(fx.REPORT_XLS))
+    scan_image(folder / 'Документы' / 'скан прайса.png')
     (folder / 'Фото').mkdir(exist_ok=True)
     Image.new('RGB', (320, 240), (60, 140, 90)).save(folder / 'Фото' / 'витрина.jpg')
     shutil.copyfile(folder / 'Фото' / 'витрина.jpg', folder / 'Фото' / 'витрина (копия).jpg')
@@ -695,6 +730,9 @@ class Session:
             self.close()
             return
 
+        only = getattr(s.args, 'only', None)
+        if only and 'launch' not in only and s.needs_project(only):
+            s.seed_project()   # a project with documents, made without the paid «Запуск проекта»
         s.step('launch', s.launch, needs=('preflight',))
         s.step('mode', s.mode)
         s.step('strategy', s.strategy, needs=('project',))
@@ -717,6 +755,42 @@ class Session:
         s.step('month', self.month, needs=('project',))
         self.close()
 
+
+    def needs_project(self, only):
+        return bool(set(only) - {'intake', 'chat_models', 'preflight', 'mode'})
+
+    def seed_project(self):
+        """Free: the project and its strategy and content plan are written here, not by a model."""
+        s, appmod = self, self.appmod
+        pid = s.studio.core.projects.create(appmod.storage_base(), PROJECT_NAME, PROJECT_DESCRIPTION[:60],
+                                            PROJECT_DESCRIPTION, appmod.now())
+        from assistant_cloud import set_cloud_consent
+        set_cloud_consent(s.db, pid, True)
+        start = date.today() + timedelta(days=1)
+        rows = '\n'.join(f'| {(start + timedelta(days=d)).strftime("%d.%m.%Y")} | {topic} | {fmt} | {cap} |'
+                         for d, topic, fmt, cap in ((0, 'Советы фармацевта', 'Reels', 'Как выбрать витамины зимой'),
+                                                    (2, 'Доставка', 'Пост', 'Привезём лекарства за 2 часа'),
+                                                    (4, 'Акции', 'Карусель', 'Скидки недели #здоровьерядом')))
+        docs = {'strategy': ('Стратегия — ' + PROJECT_NAME,
+                             '# Стратегия на 3 месяца\n\nЦель: узнаваемость в районе, доверие к фармацевтам и '
+                             'заказы с доставкой.\n\nРубрики: советы фармацевта, доставка, акции.\n'
+                             'Частота: 3 поста в неделю, сторис ежедневно.\n\n' + WISHES),
+                'calendar': ('Контент-план — ' + PROJECT_NAME,
+                             '# Контент-план на неделю\n\n| Дата | Рубрика | Формат | Подпись |\n|---|---|---|---|\n'
+                             + rows + '\n')}
+        made = {}
+        for kind, (title, content) in docs.items():
+            from uuid import uuid4
+            doc_id = uuid4().hex
+            s.studio.core.create_document(s.studio._export_document_files, project_id=pid, document_id=doc_id,
+                                          kind=kind, title=title, content=content, created_at=appmod.now())
+            made[kind] = doc_id
+        s.studio.refresh_projects(pid)
+        s.pump(10)
+        s.state['pid'] = pid
+        s.state['docs'] = made
+        s.state.setdefault('ok', {})['project'] = True
+        s.save_state()
 
     def launch(self, shots):
         s = self
@@ -1371,6 +1445,8 @@ class Session:
         s.pump(10)
         s.state['intake_pid'] = pid
         folder, archive = make_intake_folder(s.run_dir / 'media')
+        # The text recognition model lives with the program's own models (downloaded once, not per run).
+        s.studio.data_root = s.home
         s.studio.show_section('overview')
         s.pump()
         dlg = s.studio.management.open_intake()
@@ -1383,6 +1459,13 @@ class Session:
         dlg.start_scan()
         require(s.wait(lambda: dlg.pages.currentIndex() == 1, TURN_TIMEOUT), 'разбор материалов не закончился')
         scan_seconds = round(time.time() - started, 1)
+        # 1.3: the scan is read on this PC; the model is downloaded once (the question is answered «Да»).
+        s.wait(lambda: 'Распознаю' not in dlg.review_status.text(), TURN_TIMEOUT, step=0.5)
+        ocr_status = dlg.review_status.text()
+        by_name = {i.name: i for i in dlg.items}
+        scan = by_name.get('скан прайса.png')
+        scan_text = (scan.text if scan else '') or ''
+        legacy = {n: bool(by_name.get(n) and by_name[n].text.strip()) for n in ('Бриф 2024.doc', 'отчёт сентябрь.xls')}
         rows = dlg.table.rowCount()
         gaps = dlg.gaps_view.toPlainText()
         shots.append(s.shot('intake_review', dlg))
@@ -1395,10 +1478,19 @@ class Session:
         details = {'итог': {k: (len(v) if isinstance(v, list) else v) for k, v in (result or {}).items()
                          if k != 'report'},
                    'разбор, с': scan_seconds, 'строк в таблице': rows, 'пробелы': gaps[:600],
-                   'документы': docs, 'оригиналы не тронуты': len(originals) == 5}
-        require(rows >= 5, f'в таблице разбора {rows} строк из 6 материалов')
+                   'документы': docs, 'оригиналы не тронуты': len(originals) == 8,
+                   '.doc и .xls прочитаны': legacy, 'распознавание': ocr_status,
+                   'скан': {'раздел': getattr(scan, 'kind', None), 'текст': scan_text[:300],
+                            'плохо': getattr(scan, 'ocr_poor', None)}}
+        require(rows >= 8, f'в таблице разбора {rows} строк из 9 материалов')
         require(report, 'нет «Отчёта о приёме проекта»')
-        require(len(originals) == 5, 'оригиналы изменены')
+        require(len(originals) == 8, 'оригиналы изменены')
+        require(all(legacy.values()), 'не прочитан файл: ' + ', '.join(n for n, ok in legacy.items() if not ok))
+        found = [w for w in ('ПРАЙС', 'Витамин', 'Термометр', 'Доставка') if w.lower() in scan_text.lower()]
+        details['скан: найдены слова'] = found
+        if not scan or scan.kind != 'document' or len(found) < 2:
+            details['_status'] = 'warn'
+            details['_note'] = 'скан не распознан как документ: ' + (ocr_status or 'нет ответа распознавания')
         return details
 
     def advice(self, shots):
@@ -1652,6 +1744,9 @@ def session_plan(args):
     (owner run 1.2-rc1: it was cut at one hour), so that session gets its time."""
     if args.chat_models_only:
         return ((1, 7 * 3600),)
+    only = getattr(args, 'only', None)
+    if only and not set(only) & {'restart', 'local', 'chat_models'}:
+        return ((1, 3 * 3600),)   # selective run: the restart session checks nothing new
     return ((1, 3 * 3600), (2, (7 if args.chat_models else 1) * 3600))
 
 
@@ -1845,6 +1940,9 @@ def orchestrate(args) -> int:
     (run_dir / 'root').mkdir(parents=True, exist_ok=True)
     print('=' * 70 + '\nАвтотест AI SMM Manager\n' + '=' * 70, flush=True)
     print('Тестовая папка (ваши проекты не трогаются):', run_dir, flush=True)
+    focused = not (args.full or args.only or args.chat_models_only or args.chat_models)
+    if focused:
+        args.only = set(FOCUS_STEPS)
     info = preflight(home)
     print('\nПредпроверка:')
     for key in ('version', 'claude_key', 'claude_route', 'kie_key', 'deepinfra_key', 'deepinfra_source',
@@ -1858,8 +1956,15 @@ def orchestrate(args) -> int:
         print('\nКлюч DeepInfra не найден: вторым проверяющим будет GPT 6.2 Sol через Kie. '
               'Чтобы проверять DeepSeek, сохраните ключ: «Ключи API и расходы…» → DeepInfra → '
               '«Запомнить в диспетчере учётных данных Windows» → «Сохранить ключ».')
-    print('\nПримерная стоимость прогона:', cost_estimate(info))
-    print('Время: 20–50 минут. Компьютер можно не трогать; окно программы будет работать само.')
+    if focused:
+        print(f'\nВыборочный прогон {FOCUS_VERSION}: только новое — ' + ', '.join(TITLES[k][1] for k in FOCUS_STEPS)
+              + '. Уже проверенное не повторяется (полный прогон: RUN_SELF_TEST.cmd --full).')
+        print(f'Примерная стоимость прогона: ${FOCUS_COST_USD:.2f}'.replace('.', ',')
+              + ' (Kie); распознавание сканов — на вашем ПК, бесплатно.')
+        print('Время: 10–30 минут. Компьютер можно не трогать; окно программы будет работать само.')
+    else:
+        print('\nПримерная стоимость прогона:', cost_estimate(info))
+        print('Время: 20–50 минут. Компьютер можно не трогать; окно программы будет работать само.')
     if not args.yes:
         answer = input('\nНачать? Введите Д и нажмите Enter: ').strip().lower()
         if answer not in ('д', 'да', 'y', 'yes', 'l'):
@@ -1868,14 +1973,17 @@ def orchestrate(args) -> int:
     if args.chat_models_only:
         info['downloads'] = []
     else:
-        if not args.chat_models and not args.yes:
+        if not args.chat_models and not args.yes and not focused:
             answer = input('\nСравнить в конце локальные модели для чата? Скачает до ~34 ГБ и добавит 1–2 часа. '
                            'Д — да, Enter — нет: ').strip().lower()
             args.chat_models = answer in ('д', 'да', 'y', 'yes', 'l')
-        info['downloads'] = [] if args.no_downloads else fetch_assets(home, info)
+        # A selective run needs neither LaMa nor the voice: nothing big is downloaded for it.
+        info['downloads'] = [] if args.no_downloads or focused else fetch_assets(home, info)
     state = {'preflight': info, 'ok': {'preflight': True}}
     if args.chat_models_only:
         state['only'] = ['chat_models']
+    elif args.only:
+        state['only'] = sorted(args.only)
     (run_dir / 'state.json').write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
     Results(run_dir / 'results.jsonl').write('preflight', 'pass' if info.get('claude_key') else 'fail',
                                              details=info, error='' if info.get('claude_key') else 'нет ключа Claude')
@@ -1937,6 +2045,7 @@ def parse(argv=None):
     p.add_argument('--home', default=str(real_home()))
     p.add_argument('--yes', action='store_true', help='не спрашивать подтверждение')
     p.add_argument('--skip-local', action='store_true', help='не проверять запасной локальный режим')
+    p.add_argument('--full', action='store_true', help='полный прогон всех шагов (по умолчанию — только новое)')
     p.add_argument('--no-open', action='store_true', help='не открывать отчёт')
     p.add_argument('--no-downloads', action='store_true', help='не скачивать LaMa и голос')
     p.add_argument('--chat-models', action='store_true', help='в конце сравнить локальные модели для чата')

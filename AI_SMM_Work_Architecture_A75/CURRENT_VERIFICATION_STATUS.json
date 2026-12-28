@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.3-rc1 (decisions Q35–Q37): «Выполнить задачи» runs stored tasks as one chain with one price (a paid step above 1.5× its estimate asks; a question waits for the owner; failure stops the chain); «Принять проект» reads .doc and .xls and recognises scans locally (RapidOCR PP-OCRv5 East-Slavic model, downloaded once with consent) with Claude on Kie as a priced fallback; self-test step «month of work». Builds on the 1.2 release."
+    "name": "Release candidate 1.3-rc2 (decisions Q35–Q37): «Выполнить задачи» runs stored tasks as one chain with one price (a paid step above 1.5× its estimate asks; a question waits for the owner; failure stops the chain); «Принять проект» reads .doc and .xls and recognises scans locally (RapidOCR PP-OCRv5 East-Slavic model, downloaded once with consent) with Claude on Kie as a priced fallback; self-test step «month of work». Builds on the 1.2 release. rc2: the self-test runs only the steps new in the version by default (intake, month; --full for all)."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -50,6 +50,6 @@
     "owner_checklist": "2026-12-28: all 10 items PASS (owner self-test 1.2-rc12)",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
     "previous_release": "1.1.1",
-    "note_next": "1.3 needs one owner self-test of 1.3-rc1 (all steps including «month»)"
+    "note_next": "1.3 needs one selective owner self-test of 1.3-rc2 (intake with .doc/.xls/scan, month)"
   }
 }
