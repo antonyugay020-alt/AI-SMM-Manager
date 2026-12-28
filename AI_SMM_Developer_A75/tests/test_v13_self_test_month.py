@@ -46,10 +46,14 @@ class MonthStudio(FakeStudio):
         elif 'контент-план' in text or text == st.MONTH_ANSWER:
             from datetime import date, timedelta
             day = (date.today() + timedelta(days=1)).strftime('%d.%m.%Y')
+            week2 = (date.today() + timedelta(days=9)).strftime('%d.%m.%Y')
+            # Like the model writes an extension: one table per week (owner run 1.3-rc2).
             self.db.execute('INSERT INTO manager_documents VALUES(?,?,?,?,?,?,?)',
                             ('cal' + turn, 'p1', 'calendar', 'Контент-план продлён',
-                             f'| Дата | Рубрика | Формат | Подпись |\n|---|---|---|---|\n'
-                             f'| {day} | Советы | Reels | Доставка за час |\n', '1', turn))
+                             f'## Неделя 1\n\n| Дата | Рубрика | Формат | Подпись |\n|---|---|---|---|\n'
+                             f'| {day} | Советы | Reels | Доставка за час |\n\n'
+                             f'## Неделя 2\n\n| Дата | Рубрика | Формат | Подпись |\n|---|---|---|---|\n'
+                             f'| {week2} | Акции | Пост | Скидки недели |\n', '1', turn))
             self.db.commit()
             op = 'create_text'
         else:

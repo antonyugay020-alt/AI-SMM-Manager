@@ -80,9 +80,15 @@ def hidden_keys(db, project_id, *, today: date | None = None) -> set:
 
 def _posts(db, project_id):
     from publication_posts import content_plans, plan_posts
-    posts = []
-    for doc_id, _title in content_plans(db, project_id):
-        posts.extend(plan_posts(db, project_id, doc_id))
+    posts, seen = [], set()
+    for doc_id, _title in content_plans(db, project_id):   # newest plan first
+        for post in plan_posts(db, project_id, doc_id):
+            same = (post.day, (post.topic or post.slot).casefold()) if post.day else None
+            if same in seen:
+                continue   # an extended plan repeats the weeks of the old one: remind once
+            if same:
+                seen.add(same)
+            posts.append(post)
     return posts
 
 

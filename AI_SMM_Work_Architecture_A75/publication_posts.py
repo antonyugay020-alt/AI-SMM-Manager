@@ -46,6 +46,7 @@ class PlanPost:
     caption: str
     cta: str
     hashtags: list = field(default_factory=list)
+    table: int = 0           # which post table of the plan (a plan written by weeks has one per week)
 
     @property
     def media_kind(self) -> str:
@@ -76,13 +77,19 @@ def short_format(fmt: str) -> str:
     return parts[-1] if parts else ''
 
 
+def plan_tables(text: str) -> list:
+    """Tables of posts: each has a topic column and a date or slot column. A plan extended by
+    weeks has one table per week (owner run 1.3-rc2: only week 1 was read, so a week later
+    «Что дальше» said the plan had nothing ahead)."""
+    return [table for table in dm.tables(text)
+            if table.column('тема', 'рубрик', 'topic', 'заголов', 'идея') is not None
+            and table.column('дата', 'день', 'date', 'недел', 'слот', 'slot') is not None]
+
+
 def plan_table(text: str) -> dm.Table | None:
-    """The table of posts: it has a topic column and a date or slot column."""
-    for table in dm.tables(text):
-        if (table.column('тема', 'рубрик', 'topic', 'заголов', 'идея') is not None
-                and table.column('дата', 'день', 'date', 'недел', 'слот', 'slot') is not None):
-            return table
-    return None
+    """The first table of posts."""
+    found = plan_tables(text)
+    return found[0] if found else None
 
 
 def _columns(table: dm.Table) -> dict:
@@ -137,26 +144,30 @@ def default_start(created_at: str | None) -> date:
 
 def read_posts(document_id: str, text: str, *, start: date | None = None,
                day_one: date | None = None) -> list[PlanPost]:
-    table = plan_table(text)
-    if table is None:
+    tables = plan_tables(text)
+    if not tables:
         return _block_posts(document_id, text, start=start, day_one=day_one)
-    col = _columns(table)
-    posts, seen = [], {}
-    for index, row in enumerate(table.rows):
-        cell = lambda name: table.cell(row, col[name]).strip()
-        slot, topic = cell('when'), cell('topic')
-        if not slot and not topic:
-            continue
-        norm = re.sub(r'\s+', ' ', slot).casefold() or f'строка{index + 1}'
-        seen[norm] = seen.get(norm, 0) + 1
-        key = f'{document_id}:{norm}#{seen[norm]}'
-        if is_week_slot(slot):
-            day = slot_date(slot, start)
-        else:
-            day = dm.parse_date(slot) or relative_day(slot, day_one or start)
-        posts.append(PlanPost(key, document_id, index, slot, day, cell('format'), topic,
-                              _plain(cell('caption')), _plain(cell('cta')), ht.parse_tags(cell('hashtags'))))
-    _fill_from_details(posts, text)
+    posts, seen, line = [], {}, 0
+    for number, table in enumerate(tables):
+        col = _columns(table)
+        for index, row in enumerate(table.rows):
+            line += 1
+            cell = lambda name: table.cell(row, col[name]).strip()
+            slot, topic = cell('when'), cell('topic')
+            if not slot and not topic:
+                continue
+            norm = re.sub(r'\s+', ' ', slot).casefold() or f'строка{line}'
+            seen[norm] = seen.get(norm, 0) + 1
+            key = f'{document_id}:{norm}#{seen[norm]}'
+            if is_week_slot(slot):
+                day = slot_date(slot, start)
+            else:
+                day = dm.parse_date(slot) or relative_day(slot, day_one or start)
+            posts.append(PlanPost(key, document_id, index, slot, day, cell('format'), topic,
+                                  _plain(cell('caption')), _plain(cell('cta')), ht.parse_tags(cell('hashtags')),
+                                  table=number))
+    if len(tables) == 1:
+        _fill_from_details(posts, text)   # numbered post blocks below one table (row N ↔ block N)
     return posts
 
 
@@ -244,14 +255,17 @@ def _set_block_hashtags(text: str, post: PlanPost, tags) -> str:
 
 def set_hashtags(text: str, post: PlanPost, tags) -> str:
     """Write the post's hashtags into the plan table (adding the column once)."""
-    table = plan_table(text)
-    if table is None:
+    tables = plan_tables(text)
+    if not tables:
         return _set_block_hashtags(text, post, tags)
+    if post.table >= len(tables):
+        raise ValueError('Таблица контент-плана изменилась; обновите список постов')
+    table = tables[post.table]
     if post.row >= len(table.rows):
         raise ValueError('Пост не найден в таблице контент-плана')
     col = _columns(table)
     current = read_posts(post.document_id, text)
-    if not any(p.key == post.key and p.row == post.row for p in current):
+    if not any(p.key == post.key and p.row == post.row and p.table == post.table for p in current):
         raise ValueError('Таблица контент-плана изменилась; обновите список постов')
     header = list(table.header)
     rows = [list(r) for r in table.rows]

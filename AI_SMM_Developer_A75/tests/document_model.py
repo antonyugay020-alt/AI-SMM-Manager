@@ -389,20 +389,27 @@ def _block_posts(text: str) -> list['Post']:
 
 
 def content_posts(text: str) -> list[Post]:
-    table = find_table(text, 'дата', 'день', 'date')
-    if table is None:
+    first = find_table(text, 'дата', 'день', 'date')
+    if first is None:
         return _block_posts(text)
-    when = table.column('дата', 'день', 'date')
-    fmt = table.column('формат', 'тип', 'format')
-    topic = table.column('тема', 'рубрик', 'заголов', 'идея', 'topic')
-    caption = table.column('подпис', 'текст', 'caption', 'описан')
+    # A plan written by weeks has one table per week (1.3-rc3): read every table of posts,
+    # i.e. the first one with a date column and every later one that also has a topic or format.
+    found = [t for t in tables(text) if t.start == first.start or (t.start > first.start
+             and t.column('дата', 'день', 'date') is not None
+             and (t.column('тема', 'рубрик', 'заголов', 'идея', 'topic') is not None
+                  or t.column('формат', 'тип', 'format') is not None))]
     posts = []
-    for row in table.rows:
-        raw = table.cell(row, when)
-        extra = {table.header[i]: row[i] for i in range(len(row))
-                 if i not in (when, fmt, topic, caption) and row[i]}
-        posts.append(Post(parse_date(raw), raw, table.cell(row, fmt), table.cell(row, topic),
-                          table.cell(row, caption), extra))
+    for table in found:
+        when = table.column('дата', 'день', 'date')
+        fmt = table.column('формат', 'тип', 'format')
+        topic = table.column('тема', 'рубрик', 'заголов', 'идея', 'topic')
+        caption = table.column('подпис', 'текст', 'caption', 'описан')
+        for row in table.rows:
+            raw = table.cell(row, when)
+            extra = {table.header[i]: row[i] for i in range(len(row))
+                     if i not in (when, fmt, topic, caption) and row[i]}
+            posts.append(Post(parse_date(raw), raw, table.cell(row, fmt), table.cell(row, topic),
+                              table.cell(row, caption), extra))
     return posts
 
 
