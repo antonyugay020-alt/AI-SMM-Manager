@@ -110,3 +110,51 @@ class Window(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LocalRunnerCrash(unittest.TestCase):
+    """Owner run 1.4-rc3: Ollama's model process died (0xc0000409) and the dialogue gave up at once."""
+
+    CRASH = (b'{"error": "llama-server process has terminated: exit status 0xc0000409: '
+             b'The system detected an overrun of a stack-based buffer"}')
+
+    def call(self, replies):
+        import io
+        import urllib.error
+        from unittest import mock
+        import ollama_resilience as orz
+        calls = []
+
+        def urlopen(req, timeout=None):
+            calls.append(1)
+            reply = replies.pop(0)
+            if reply == 'crash':
+                raise urllib.error.HTTPError('http://localhost', 500, 'failed', {}, io.BytesIO(self.CRASH))
+            if reply == 'other':
+                raise urllib.error.HTTPError('http://localhost', 500, 'failed', {}, io.BytesIO(b'{"error":"x"}'))
+            body = json.dumps({'message': {'role': 'assistant', 'content': '{"ok": true}'}, 'done': True})
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = body.encode()
+            return response
+        with mock.patch('urllib.request.urlopen', urlopen), mock.patch('time.sleep'):
+            try:
+                out = orz.request_chat({'model': 'local-model', 'stream': False, 'messages': []},
+                                       stage='AI: понимание диалога', timeout=30, attempts=1)
+            except Exception as exc:
+                return calls, exc
+        return calls, out
+
+    def test_one_more_try_after_a_crash(self):
+        calls, out = self.call(['crash', 'ok'])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIsInstance(out, Exception)
+
+    def test_only_one_extra_try(self):
+        calls, out = self.call(['crash', 'crash', 'ok'])
+        self.assertEqual(len(calls), 2)
+        self.assertIsInstance(out, Exception)
+
+    def test_other_errors_are_not_retried(self):
+        calls, out = self.call(['other', 'ok'])
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(out, Exception)
