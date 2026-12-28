@@ -1566,6 +1566,9 @@ class Session:
         require(status.get('Снять сторис про доставку в субботу') == 'todo', 'задача владельца изменила статус')
         # The content plan covers two weeks: four weeks later «Что дальше» must ask for the next posts.
         require(future['через 28 дн.'], 'через 4 недели «Что дальше» ничего не советует')
+        # The plan was extended by two weeks: a week later it still has posts ahead.
+        require(not any('нет публикаций на будущее' in a for a in future['через 7 дн.']),
+                'через неделю «Что дальше» не видит продлённых недель контент-плана')
         return details
 
     def close(self):
