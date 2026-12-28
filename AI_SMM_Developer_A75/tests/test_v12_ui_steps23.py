@@ -67,6 +67,10 @@ st.core.create_document(st._export_document_files, project_id=pid, document_id='
                         title='Стратегия', content='# Цели\n', created_at=appmod.now())
 st.db.commit(); st.refresh_projects(pid); pump(); st.show_section('overview'); pump()
 out['home_title'] = st.dashboard_title.text()
+st.show_section('content'); pump()
+out['content_moved_hidden'] = [b.isVisible() for b in (st.components_button, st.engines_button, st.gpu_button, st.cancel_ai_button)]
+out['content_materials'] = st.assets.isVisible()
+st.show_section('overview'); pump()
 out['strategy_card'] = st.dashboard_cards['strategy'][0].text()
 out['heading'] = st.heading.text()
 from settings_window import SettingsDialog, PAGES
@@ -104,6 +108,8 @@ class RealWindow(unittest.TestCase):
         self.assertTrue(out['settings_button'])
         self.assertIn('📂 Открыть папку проекта', out['project_menu'])
         self.assertEqual(out['home_title'], 'Аптека')
+        self.assertEqual(out['content_moved_hidden'], [False, False, False, False])
+        self.assertTrue(out['content_materials'])
         self.assertEqual(out['strategy_card'], 'Стратегии\n1 документ · Цели, аудитория, KPI')
         self.assertEqual(out['heading'], 'Главная')
         self.assertEqual(out['pages'], ['AI и ключи', 'Голос', 'Папки', 'Оформление', 'Диагностика', 'О программе'])

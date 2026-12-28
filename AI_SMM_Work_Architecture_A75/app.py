@@ -1840,7 +1840,8 @@ class Studio(QMainWindow):
                 return
         self.active_section = key
         if hasattr(self,'revise_ai_button'):self.revise_ai_button.setVisible(key in ('strategy','calendar'))
-        for name in ('reference_pick','photo_tools_button','components_button','engines_button','cancel_ai_button','gpu_button','materials_header','assets','import_button','materials_note'):
+        # Checks and engines live in «Настройки»; «Остановить» shows only while a job runs (1.2 UI step 2).
+        for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note'):
             if hasattr(self, name):
                 getattr(self, name).setVisible(key == 'content')
         if self.current_project:
