@@ -1,12 +1,12 @@
 {
-  "status": "RELEASE",
-  "target": "1.3",
+  "status": "RELEASE_CANDIDATE",
+  "target": "1.4",
   "updated": "2026-12-28",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release 1.3 = 1.3-rc3 (decisions Q35–Q37): task chain with one price; intake reads .doc/.xls and scans (local OCR, cloud fallback); content plans by weeks read whole; selective self-test by default."
+    "name": "Release candidate 1.4-rc1 (decisions Q38–Q39): the task chain picks the file of a media task and runs photo tasks unattended (colour; the Kie edit within the approved price; removal left to the owner); page photos are found by their look; OCR rebuilds lines and tables. Builds on the 1.3 release."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -16,11 +16,13 @@
     "last_known_main": "AI SMM / Cross-platform regression passed on main, run 42271570546 (2026-11-06)"
   },
   "unresolved": [
+    "Media pick: by post links, post date and topic, file-name words and the only file of a kind; the picture content is not looked at, so an unclear case is left to the owner on the card",
+    "Unattended photo tasks: colour and the Kie edit only; removing an object needs the brush and stays with the owner",
+    "Page look: a light colourless page with dark marks is a candidate; it becomes a document only with 40+ letters read well",
+    "OCR tables: columns come from the left edges of the recognised fragments; merged or rotated cells may land in a neighbouring column",
     "OCR: the PP-OCRv5 East-Slavic model is downloaded by RapidOCR from modelscope.cn (SHA-256 checked); this cloud session cannot reach that host, so the download and Russian recognition quality are checked only on the owner PC; tests use a fake engine",
-    "OCR: photos of papers are told from other photos by the file or folder name; a photo becomes a document only when its text is read well",
     ".doc: read from the Word 97 piece table; tested with a LibreOffice «MS Word 97» file; password-protected files are reported, not read",
     "Task chain: tested with a fake chat; the live run (real chat model and Claude on Kie) is the self-test step «month»",
-    "Task chain: media tasks use the photo or video already chosen in «Обработка контента»; without one the assistant asks",
     "Instagram API (statistics and auto-publishing) is not in 1.3 (decision Q37); figures are entered by hand or from a screenshot",
     "Voice: microphone, F9 and CUDA recognition are checked only by the owner self-test on Windows",
     "Windows notifications need the program running (also minimised)",
@@ -50,6 +52,7 @@
     "owner_checklist": "2026-12-28: items 1–9 unchanged (1.2-rc12 PASS), item 10 and the task chain PASS on 1.3-rc2",
     "rc3_fix": "weekly content plans read whole; checked on the database of the 1.3-rc2 owner run (20 posts instead of 6) and by test_v13_plan_by_weeks",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
-    "previous_release": "1.2"
+    "previous_release": "1.2",
+    "note_next": "1.4 needs one free selective owner self-test of 1.4-rc1 (intake, media_chain)"
   }
 }

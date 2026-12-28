@@ -52,6 +52,31 @@ def is_document_image(path) -> bool:
     return bool(_DOCUMENT_NAME.search(path.stem) or _DOCUMENT_NAME.search(path.parent.name))
 
 
+def looks_like_document(path) -> bool:
+    """A photo of a paper by its look (1.4): a mostly light, colourless page with small dark marks.
+    Only a candidate: it becomes a document when its text is read well (project_intake.ocr_items)."""
+    path = Path(path)
+    if path.suffix.lower() not in IMAGE_EXT:
+        return False
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im.draft('RGB', (512, 512))
+            small = im.convert('RGB')
+            small.thumbnail((384, 384))
+    except Exception:
+        return False
+    raw = small.convert('HSV').tobytes()
+    hsv = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+    count = len(hsv)
+    values = sorted(v for _h, _s, v in hsv)
+    paper = values[count // 2]                      # the page's own brightness
+    pale = sum(1 for _h, sat, _v in hsv if sat <= 45) / count
+    # Ink: clearly darker than the paper and itself colourless (black, grey or dark blue pen).
+    ink = sum(1 for _h, sat, v in hsv if v <= paper - 50 and sat <= 90) / count
+    return paper >= 150 and pale >= 0.85 and 0.003 <= ink <= 0.25
+
+
 def model_dir(root) -> Path:
     return Path(root) / 'models' / 'ocr'
 
@@ -92,6 +117,78 @@ def _lines(result):
     return texts, scores
 
 
+def _box(box):
+    """(left, top, right, bottom) of a 4-point box."""
+    xs = [float(p[0]) for p in box]
+    ys = [float(p[1]) for p in box]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def layout(texts, boxes) -> str:
+    """Put recognised fragments back in their places (1.4): fragments on one line are joined, and a
+    run of lines with the same columns becomes a Markdown table. Without boxes: one fragment a line."""
+    if boxes is None or len(boxes) != len(texts) or not texts:
+        return '\n'.join(t for t in texts if t)
+    items = sorted((_box(b) + (str(t),) for b, t in zip(boxes, texts) if str(t).strip()),
+                   key=lambda i: ((i[1] + i[3]) / 2, i[0]))
+    if not items:
+        return ''
+    heights = sorted(i[3] - i[1] for i in items)
+    tall = max(1.0, heights[len(heights) // 2])
+    rows = []
+    for item in items:
+        middle = (item[1] + item[3]) / 2
+        if rows and abs(middle - rows[-1]['middle']) <= tall * 0.5:
+            rows[-1]['cells'].append(item)
+        else:
+            rows.append({'middle': middle, 'cells': [item]})
+    for row in rows:
+        row['cells'].sort(key=lambda i: i[0])
+        # Fragments close together are one phrase; a wide gap separates columns.
+        merged = []
+        for cell in row['cells']:
+            if merged and cell[0] - merged[-1][2] < tall * 1.2:
+                last = merged[-1]
+                merged[-1] = (last[0], min(last[1], cell[1]), cell[2], max(last[3], cell[3]),
+                              last[4] + ' ' + cell[4])
+            else:
+                merged.append(cell)
+        row['cells'] = merged
+    out, i = [], 0
+    while i < len(rows):
+        j = i
+        while j < len(rows) and len(rows[j]['cells']) >= 2:
+            j += 1
+        if j - i >= 2:
+            out.append(_table(rows[i:j], tall))
+            i = j
+        else:
+            out.append(' '.join(c[4] for c in rows[i]['cells']))
+            i += 1
+    return '\n'.join(out)
+
+
+def _table(rows, tall) -> str:
+    """Markdown table from rows of cells, columns found from the cells' left edges."""
+    starts = sorted(c[0] for row in rows for c in row['cells'])
+    columns = []
+    for x in starts:
+        if columns and x - columns[-1][-1] <= tall * 2:
+            columns[-1].append(x)
+        else:
+            columns.append([x])
+    lefts = [sum(c) / len(c) for c in columns]
+    lines = []
+    for row in rows:
+        cells = [''] * len(lefts)
+        for cell in row['cells']:
+            k = min(range(len(lefts)), key=lambda n: abs(lefts[n] - cell[0]))
+            cells[k] = (cells[k] + ' ' + cell[4]).strip()
+        lines.append('| ' + ' | '.join(c.replace('|', '/') for c in cells) + ' |')
+    lines.insert(1, '|' + '---|' * len(lefts))
+    return '\n'.join(lines)
+
+
 def page_images(path, limit=MAX_PAGES):
     """Pictures of a document: the image itself, or the scanned page images inside a PDF."""
     from PIL import Image
@@ -121,9 +218,10 @@ def read_local(path, engine) -> Reading:
     texts, scores, count = [], [], 0
     for image in page_images(path):
         count += 1
-        lines, conf = _lines(engine(image))   # RapidOCR converts a PIL image itself (RGB → BGR)
+        result = engine(image)                # RapidOCR converts a PIL image itself (RGB → BGR)
+        lines, conf = _lines(result)
         if lines:
-            texts.append('\n'.join(lines))
+            texts.append(layout(lines, getattr(result, 'boxes', None)))
             scores.extend(conf)
     if not count:
         raise OCRError('В файле нет страниц-изображений')

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 PRICE_MARGIN = 1.5
@@ -56,6 +56,8 @@ class ChainTask:
     kind: str           # 'document', 'photo', 'video', 'text'
     paid: bool
     estimate: float     # USD, 0 when free
+    media: str = ''     # 1.4: the photo or video a media task edits (chosen by media_pick or on the card)
+    media_why: str = ''
 
     @property
     def message(self) -> str:
@@ -141,6 +143,9 @@ def card_text(mine, theirs, *, local=False, pending_consent=False) -> str:
     for i, t in enumerate(mine, 1):
         price = f' — около ${t.estimate:.2f}' if t.estimate else ''
         lines.append(f'{i}. {t.title}{price}')
+        if t.kind in ('photo', 'video'):
+            lines.append(f'   файл: {Path(t.media).name} ({t.media_why})' if t.media else
+                         '   файл не найден однозначно — выберите его в карточке')
     if theirs:
         lines += ['', f'Остаются вам ({len(theirs)}): ' + '; '.join(t.title for t in theirs[:8])
                   + (' …' if len(theirs) > 8 else '')]
@@ -195,8 +200,14 @@ def is_stop_request(text) -> bool:
 RUN, CANCEL = 'run', 'cancel'
 
 
-def make_dialog(text, mine, parent=None):
-    from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+def is_media(task) -> bool:
+    return task.kind in ('photo', 'video')
+
+
+def make_dialog(text, mine, parent=None, choices=None):
+    from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
+                                   QVBoxLayout)
+    choices = choices or {}
 
     class ChainDialog(QDialog):
         def __init__(self):
@@ -208,11 +219,25 @@ def make_dialog(text, mine, parent=None):
             head = QLabel('Отметьте задачи, которые ассистент выполнит по очереди:')
             head.setWordWrap(True)
             lay.addWidget(head)
+            self.files = {}
             for t in mine:
                 box = QCheckBox(t.title + (f' — около ${t.estimate:.2f}' if t.estimate else ''))
-                box.setChecked(True)
+                box.setChecked(not is_media(t) or bool(t.media))
                 lay.addWidget(box)
                 self.boxes.append((box, t))
+                if is_media(t):
+                    # The file the task edits: the program's pick first, any other file of that kind below.
+                    combo = QComboBox()
+                    combo.addItem('— выберите файл —', '')
+                    for path in [t.media] + [p for p in choices.get(t.id, []) if p != t.media]:
+                        if path:
+                            combo.addItem(Path(path).name, path)
+                    combo.setCurrentIndex(1 if t.media else 0)
+                    combo.setToolTip(t.media_why or 'Программа не нашла файл однозначно')
+                    combo.currentIndexChanged.connect(
+                        lambda _i, b=box, c=combo: b.setChecked(bool(c.currentData())))
+                    lay.addWidget(combo)
+                    self.files[t.id] = combo
             note = QLabel(text.split('\n\n', 1)[1] if '\n\n' in text else '')
             note.setWordWrap(True)
             lay.addWidget(note)
@@ -228,7 +253,19 @@ def make_dialog(text, mine, parent=None):
             self.accept()
 
         def selected(self):
-            return [t for box, t in self.boxes if box.isChecked()]
+            out = []
+            for box, t in self.boxes:
+                if not box.isChecked():
+                    continue
+                combo = self.files.get(t.id)
+                if combo is not None:
+                    path = combo.currentData() or ''
+                    if not path:
+                        continue          # a media task without its file is not run
+                    if path != t.media:
+                        t = replace(t, media=path, media_why='выбран вами')
+                out.append(t)
+            return out
 
     return ChainDialog()
 
@@ -250,6 +287,7 @@ class TaskChain:
         self.timer = None
         self.done = []
         self._sending = False
+        self.media = None       # 1.4: None, 'running', 'ok' or a failure reason of the photo step
 
     @property
     def active(self):
@@ -305,7 +343,25 @@ class TaskChain:
         from assistant_tasks import list_tasks
         from claude_route import billing_provider
         local, _pending = self._mode(project_id)
-        return plan_chain(list_tasks(self.studio.db, project_id), provider=billing_provider(), local=local)
+        mine, theirs = plan_chain(list_tasks(self.studio.db, project_id), provider=billing_provider(), local=local)
+        return self._with_media(project_id, mine), theirs
+
+    def _with_media(self, project_id, mine):
+        """1.4: each media task gets the project file it is about (or none when unclear)."""
+        self.choices = {}
+        if not any(is_media(t) for t in mine):
+            return mine
+        import media_pick as mp
+        files = mp.project_files(self.studio)
+        posts, links = mp.plan_context(self.studio.db, project_id)
+        out = []
+        for t in mine:
+            if is_media(t):
+                found = mp.pick(t.message, t.kind, files, posts=posts, links=links)
+                self.choices[t.id] = found.choices
+                t = replace(t, media=found.path, media_why=found.why())
+            out.append(t)
+        return out
 
     def offer(self, project_id):
         studio = self.studio
@@ -320,7 +376,7 @@ class TaskChain:
             return None
         local, pending = self._mode(project_id)
         dialog = make_dialog(card_text(mine, theirs, local=local, pending_consent=pending), mine,
-                             parent=self._parent())
+                             parent=self._parent(), choices=getattr(self, 'choices', {}))
         self._exec(dialog)
         chosen = dialog.selected()
         if dialog.choice == RUN and chosen:
@@ -372,6 +428,10 @@ class TaskChain:
         task = self.current
         self.idle = 0
         studio.last_task_error = ''   # a failure reported later belongs to this task
+        self.media = None
+        if is_media(task) and not self._select_media(task.media):
+            self._failed(f'не удалось открыть файл «{Path(task.media).name}» в «Обработке контента»')
+            return False
         self._set_status(task, 'doing')
         draft = studio.message.toPlainText()
         previous = getattr(studio, 'task_dialogue_turn_id', None)
@@ -390,6 +450,32 @@ class TaskChain:
             return True
         self.turn_id = None
         return False
+
+    def media_started(self):
+        """The photo tools run the current task's plan; the returned callback reports the outcome."""
+        self.media = 'running'
+        turn = self.turn_id
+
+        def finish(ok, reason=''):
+            if self.turn_id == turn:
+                self.media = 'ok' if ok else (reason or 'обработка фото не выполнена')
+        return finish
+
+    def _select_media(self, path) -> bool:
+        """Make ``path`` the edited file of «Обработка контента», as a click on it would."""
+        studio = self.studio
+        if not path or not Path(path).is_file():
+            return False
+        try:
+            sources = getattr(studio, 'working_sources', None)
+            if sources is None or str(path) not in [str(s) for s in sources]:
+                studio.add_working_sources([str(path)])
+            sources = [str(s) for s in studio.working_sources]
+            studio.source_list.setCurrentRow(sources.index(str(path)))
+            chosen = getattr(getattr(studio, 'source', None), 'path', None)
+        except Exception:
+            return False
+        return bool(chosen) and Path(chosen).resolve() == Path(path).resolve()
 
     def _operation(self, turn_id):
         try:
@@ -436,6 +522,13 @@ class TaskChain:
             return
         if state != 'resolved':
             return
+        if self.media == 'running':
+            if getattr(studio, 'photo_tools_dialog', None) is not None:
+                return                   # the photo tools are still applying the plan
+            self.media = 'окно «Фото-инструменты» закрыто до сохранения версии'
+        if self.media not in (None, 'ok'):
+            self._failed(self.media)
+            return
         if self._operation(self.turn_id) == 'clarify':
             self.waiting = self.turn_id
             studio.append_chat('Система', f'Задача «{self.current.title}» ждёт вашего ответа: ответьте ассистенту '
@@ -455,10 +548,10 @@ class TaskChain:
             return
         self._send_current()
 
-    def _failed(self):
+    def _failed(self, reason=''):
         task = self.current
         self._set_status(task, 'todo')
-        error = getattr(self.studio, 'last_task_error', '') or ''
+        error = reason or getattr(self.studio, 'last_task_error', '') or ''
         why = f' Причина: {error}' if error else ''
         self.stop(f'Задача «{task.title}» не выполнена, выполнение остановлено.{why} '
                   'Она и оставшиеся задачи остались в «Задачи».')

@@ -143,7 +143,7 @@ class SelectiveRun(unittest.TestCase):
         self.assertFalse(args.full)
         args.only = set(st.FOCUS_STEPS)
         self.assertEqual(st.session_plan(args), ((1, 3 * 3600),))
-        self.assertEqual(set(st.FOCUS_STEPS), {'intake', 'month'})
+        self.assertIn('intake', st.FOCUS_STEPS)
         self.assertLess(st.FOCUS_COST_USD, 0.5)
 
     def test_full_run_keeps_both_sessions(self):
@@ -169,15 +169,16 @@ class SelectiveRun(unittest.TestCase):
                 st.orchestrate(args)
             self.assertEqual(asked.call_count, 1)        # only «Начать?», not the 34 GB chat models
             self.assertEqual(len(seen['cmds']), 1)        # no restart session
-            self.assertIn('intake,month', seen['cmds'][0])
+            self.assertIn(','.join(sorted(st.FOCUS_STEPS)), seen['cmds'][0])
             run = next(Path(tmp, 'self_test').iterdir())
             state = json.loads((run / 'state.json').read_text(encoding='utf-8'))
-            self.assertEqual(state['only'], ['intake', 'month'])
+            self.assertEqual(state['only'], sorted(st.FOCUS_STEPS))
 
     def test_needs_project(self):
         session = SimpleNamespace()
         self.assertFalse(st.Session.needs_project(session, {'intake'}))
         self.assertTrue(st.Session.needs_project(session, {'intake', 'month'}))
+        self.assertTrue(st.Session.needs_project(session, set(st.FOCUS_STEPS)))
 
 
 class IntakeSamples(unittest.TestCase):
@@ -186,7 +187,7 @@ class IntakeSamples(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder, archive = st.make_intake_folder(Path(tmp))
             items = {i.name: i for i in intake.scan([folder])}
-            self.assertEqual(len([p for p in folder.rglob('*') if p.is_file()]), 8)
+            self.assertEqual(len([p for p in folder.rglob('*') if p.is_file()]), 10)
             self.assertIn('Советы фармацевта', items['Бриф 2024.doc'].text)
             self.assertIn('Ноябрь', items['отчёт сентябрь.xls'].text)
             scan = items['скан прайса.png']
