@@ -62,7 +62,9 @@ out['after_two'] = [st.ready_list.count(), st.ready_header.text(), st.ready_list
 # Drag two results onto the sources of the processing page.
 for i in range(st.ready_list.count()): st.ready_list.item(i).setSelected(True)
 captured.clear(); st.ready_list.startDrag(Qt.CopyAction)
-out['mime_files'] = sorted(Path(u.toLocalFile()).suffix for u in captured[0].urls()); out['mime_same'] = sorted(u.toLocalFile() for u in captured[0].urls()) == sorted(made)
+out['mime_files'] = sorted(Path(u.toLocalFile()).suffix for u in captured[0].urls()); import os
+same = lambda x: os.path.normcase(os.path.normpath(x))   # Qt gives C:/..., Windows paths use backslashes
+out['mime_same'] = sorted(same(u.toLocalFile()) for u in captured[0].urls()) == sorted(same(x) for x in made)
 src_before = len(st.working_sources)
 out['to_sources'] = drop(st.source_list, captured[0])
 out['sources_added'] = len(st.working_sources) - src_before
@@ -79,7 +81,7 @@ out['timeline_added'] = len(st.video_editor.project.clips) - clips
 # Menu action: back into processing as a source; then the project switch empties the list.
 st.ready_list.clearSelection(); st.ready_list.setCurrentRow(1); st.ready_list.item(1).setSelected(True)
 st.working_sources.clear(); st.ready_list.to_sources(); pump()
-out['menu_to_sources'] = [x == made[0] for x in st.working_sources]
+out['menu_to_sources'] = [same(x) == same(made[0]) for x in st.working_sources]
 st.ready_list.go_to_publications(); pump()
 out['went_to'] = st.active_section
 pid2 = st.core.projects.create(appmod.storage_base(), 'Кафе', 'Кафе', '', appmod.now())
