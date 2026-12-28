@@ -155,6 +155,18 @@ def urgent_items(db, project_id, *, today: date | None = None) -> list[Advice]:
                               'documents', link.child_id))
     except Exception:
         pass
+    try:
+        # 1.3 (Q35): stored tasks the assistant can do itself are offered as one chain.
+        from assistant_tasks import list_tasks
+        from task_chain import who_does
+        mine = [t for t in list_tasks(db, project_id) if who_does(t) == 'self']
+        if mine:
+            names = '; '.join(t['title'] for t in mine[:3]) + (' …' if len(mine) > 3 else '')
+            out.append(Advice(f'chain:{today}:{len(mine)}', 'yellow',
+                              f'В «Задачи» есть задания, которые ассистент может выполнить сам ({len(mine)}): '
+                              f'{names}. Выполнить по очереди?', 'chain', ''))
+    except Exception:
+        pass
     if not ({'strategy', 'plans', 'calendar'} & set(kinds)):
         # Пустой проект: один пункт «Запустить проект» вместо россыпи пробелов.
         out.append(Advice('launch', 'yellow', 'Проект ещё не запущен. Сделать стартовый комплект: стратегия, '

@@ -1,12 +1,12 @@
 {
-  "status": "RELEASE",
-  "target": "1.2",
+  "status": "RELEASE_CANDIDATE",
+  "target": "1.3",
   "updated": "2026-12-28",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release 1.2 = 1.2-rc12 + version, release notes and QA evidence; includes 1.2-rc12: when the chat model fails on «добавь задачу …» the task is saved from the owner's words and the reply says so; the dialogue answer is capped by num_predict (owner self-test rc11: 21/22, chat_actions add-task after a 180 s local timeout); whole-code review 28.12.2026: a cold local chat model gets its load time in the dialogue budget, the add-task fallback runs only after a recorded turn transition and reports failures, a cut-off dialogue answer is retried then becomes a question, a document named only as the basis no longer makes a bundle, and in the video editor a new file per preview, overlay sound only when the clip has it, subtitles kept to their own project, music gets the track length, editor exports are not bound to a chat turn; Release candidate 1.2-rc11: a create_bundle plan whose owner words name exactly one document (strategy or content plan) and do not ask for the set becomes create_text, so the local chat model no longer asks for a posting schedule on «a short strategy for a month» (owner self-test rc10: 21/22, local step); 1.2-rc10: UI steps 2 and 3 — short sidebar (project row with + and ⋯, sections, «Settings» at the bottom), one Settings window gathering keys, chat model, cloud consent, photo engines, voice, folders, theme and diagnostics; three themes (Midnight default, Graphite, Light) applied to the chat bubbles, view buttons and «What next» panel; a home page with the project title, figures and section cards with counts; 1.2-rc9: every self-test hang limit is derived from the step's own longest wait plus a margin (the Kling step was cut at 20 min while it waits up to 30), checked by a test for all steps; 1.2-rc8: code review of the chat plan → action path; a paid photo step stays only when the owner's words ask to add, replace, restyle or remove the background (the photo twin of the video guard); the cost estimate uses the price measured on a real reviewed launch instead of one author call; 1.2-rc7: a finished author draft with extra or missing top-level fields keeps its text byte for byte (strict factual mode when the truth policy is absent), the launch retries such an answer once and the error names the fields; «add a task …» saves one task without writing a tasks document in the cloud; the launch was run end to end on the real cloud models before the build; 1.2-rc6: launch steps need no chat-model call, the chat model keeps one loaded copy (same context size for dialogue and task extraction, 30-minute keep-alive), background warm-up at start, extra time for a cold load; 1.2-rc5: video plans follow the owner's words (aspect ratio, trim and colour stay local and free; a paid edit only for add/remove/restyle, with the named seconds), launch steps build on the earlier launch documents for the author and the reviewers; 1.2-rc4: document view picker (finished view, text, flowchart, tables and the views the text supports: mind map, KPI, charts, stages, Gantt, calendar, grid, posts, board, deadlines, storyboard), short document toolbar with a «More» menu, one-line collapsible review remarks, short document titles and readable media names, tidier chat panel; 1.2-rc3: Gemma 4 E4B is the default chat model (Qwen3 8B while it is not downloaded), an incomplete chat plan becomes a question; 1.2-rc2: launch steps pinned to their document, project deletion from the chat, stale project after deletion, chat model comparison time, self-test steps for the video editor and manual photo editing; 1.2-rc1: mouse actions in every section (several documents at once, duplicate, copy to another project, Ctrl+C/Ctrl+V, Ctrl+drag to copy, move by menu), project trash with restore for 30 days, task board card menu and Del, conversation tasks keep their board column, chat text → task / rule / document; includes 1.1.1"
+    "name": "Release candidate 1.3-rc1 (decisions Q35–Q37): «Выполнить задачи» runs stored tasks as one chain with one price (a paid step above 1.5× its estimate asks; a question waits for the owner; failure stops the chain); «Принять проект» reads .doc and .xls and recognises scans locally (RapidOCR PP-OCRv5 East-Slavic model, downloaded once with consent) with Claude on Kie as a priced fallback; self-test step «month of work». Builds on the 1.2 release."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -16,34 +16,15 @@
     "last_known_main": "AI SMM / Cross-platform regression passed on main, run 42271570546 (2026-11-06)"
   },
   "unresolved": [
-    "Owner checklist on Windows/RTX 2080 SUPER not yet run for any 1.0 build",
-    "Live quality of model output is verified only by the owner checklist and reviewer models, not by unit tests",
-    "Kie.ai endpoints (createTask, recordInfo, file upload, credits) are implemented from public docs and tested with a fake transport; no live call yet: the owner key is needed; the photo edit sends prompt, image_urls and output_format=png to google/nano-banana-edit",
-    "Claude provider is tested with a fake SDK client; the first live call happens on the owner PC with the owner key",
-    "Tasks saved to «Задачи» from a conversation are not run automatically one after another (only the project launch steps are); the owner sends them to the chat",
-    "Q11 amended by owner decision (2026-12-17): the acceptance gate needs two independent reviewer families, so cloud reviews use Claude Haiku 5.5 plus Claude Opus 5.5 (not Haiku alone)",
-    "On first use per app start the review gate runs short qualification probes on Haiku and Opus (a few paid calls)",
-    "Voice: real Piper→Whisper round trip verified on Linux CPU (whisper small); microphone, speakers, F9 and CUDA recognition are verified only by the owner checklist on Windows",
-    "Voice: on first use Whisper downloads its model (small ≈ 0.5 GB, medium ≈ 1.5 GB) and the Piper voice is downloaded from the voice settings (≈ 60 MB)",
-    "Launcher: release_guard verify-tree blocks a plain git checkout because PACKAGE_MANIFEST.json is written only when a build is packaged; run the program from a packaged build",
-    "Linked documents: «Доработать комплект» writes a new edition as a new document; children of the previous edition are not marked stale by it (only edits of an existing document are)",
-    "Document views read only what the Markdown text contains (tables, headings, lists); a document without such structure shows a hint instead of a view",
-    "Photo tools: LaMa verified locally on CPU (Linux, full-size photo about 9 s); CUDA speed on RTX 2080 SUPER is checked only by the owner checklist; the model (≈200 MB, SHA-256 pinned) is downloaded on the owner request",
-    "Video: joining, reference colour and burned-in subtitles verified on Linux with real FFmpeg and a fake recognition model; live Whisper quality of subtitles, NVENC and Windows fonts are checked only by the owner checklist; a ready .cube LUT file is applied to photos only, not yet to video",
-    "Publications: the «Опубликовано» mark is set in the program; index.html is a static page and only shows the mark as of the build",
-    "Publications: figures from a screenshot are read by Claude vision with a fake client in tests; the first live call happens on the owner PC with the owner key and cloud consent",
-    "Publications: the Instagram archive is parsed from its JSON form (posts_N.json, reels.json, stories.json) with synthetic archives in tests; a real archive of the owner account is checked only by the owner checklist; the archive has no likes or reach, so figures are still entered by hand or from a screenshot",
-    "Publications: reminders to enter figures are shown in the «Посты и пакет» tab and in «Что дальше»; urgent publications also come as Windows tray notifications",
-    "Intake: PDF text is read with pypdf; scanned PDFs without a text layer give no text and are listed as not read; .doc and .xls (old binary formats) are not read",
-    "Intake: links are studied by web search only with a Claude key and cloud consent; otherwise they are listed in the report",
-    "Reminders: Windows notifications need the program running (also minimised); a tray icon appears only when there is something urgent; checked only by the owner checklist on Windows",
-    "Release 1.0: waits for the owner checklist (CHECKLIST_1.0_RU.md) on Windows/RTX 2080 SUPER for the same source fingerprint as the candidate",
-    "Project launch (Q28) is verified with a fake model and with a real window whose model is unreachable (stop-and-save path); the full live run happens on the owner PC",
-    "rc2 owner run (2026-12-20): without a saved Claude key the local qwen3:8b had no second-family reviewer; with Claude the strategy review rejected the long document (fixed in rc3); live rc3 run pending",
-    "rc3 published 2026-12-20 (release run #6 after an intermittent Windows GUI test failure in run #4); rc4 release run #7 failed on a background-thread lifetime crash (fixed); owner self-test run on rc5 pending",
-    "rc5 owner self-test (21.12.2026): 7 pass, 8 fail, 1 skip, 1 warn — launch blocked by review remarks (fixed in rc6), voice cublas64_12.dll (fixed in rc6), FFmpeg not installed on the owner PC, local mode lacks a second model family (ollama pull gemma3:4b). rc6 not yet tested by the owner.",
-    "Owner rc6 self-test: the video step blocked the window for over an hour; the cause was not captured (empty faulthandler log). rc7 records and closes stray modal windows and dumps all thread stacks when a step hangs, so the next owner run identifies it.",
-    "Owner rc7 self-test: local fallback (qwen3:8b author) has no qualified second reviewer family on an 8 GB PC (gemma3:4b failed the control decisions 0/6), so local documents are not saved; owner decision pending."
+    "OCR: the PP-OCRv5 East-Slavic model is downloaded by RapidOCR from modelscope.cn (SHA-256 checked); this cloud session cannot reach that host, so the download and Russian recognition quality are checked only on the owner PC; tests use a fake engine",
+    "OCR: photos of papers are told from other photos by the file or folder name; a photo becomes a document only when its text is read well",
+    ".doc: read from the Word 97 piece table; tested with a LibreOffice «MS Word 97» file; password-protected files are reported, not read",
+    "Task chain: tested with a fake chat; the live run (real chat model and Claude on Kie) is the self-test step «month»",
+    "Task chain: media tasks use the photo or video already chosen in «Обработка контента»; without one the assistant asks",
+    "Instagram API (statistics and auto-publishing) is not in 1.3 (decision Q37); figures are entered by hand or from a screenshot",
+    "Voice: microphone, F9 and CUDA recognition are checked only by the owner self-test on Windows",
+    "Windows notifications need the program running (also minimised)",
+    "Live quality of model output is checked by the reviewer models and the owner self-test, not by unit tests"
   ],
   "graph_links": {
     "checked": "2026-12-20",
@@ -68,6 +49,7 @@
     "owner_self_test": "2026-12-28, RTX 2080: 22/22 PASS (including photo_manual and video_editor), both sessions exit code 0",
     "owner_checklist": "2026-12-28: all 10 items PASS (owner self-test 1.2-rc12)",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
-    "previous_release": "1.1.1"
+    "previous_release": "1.1.1",
+    "note_next": "1.3 needs one owner self-test of 1.3-rc1 (all steps including «month»)"
   }
 }

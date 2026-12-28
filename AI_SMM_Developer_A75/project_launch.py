@@ -303,6 +303,10 @@ class ProjectLauncher:
         studio = self.studio
         if self.active or not project_id or project_id != getattr(studio, 'current_project', None):
             return None
+        chain = getattr(studio, 'task_chain', None)
+        if getattr(chain, 'active', False) is True:
+            studio.append_chat('Система', 'Сейчас выполняются задачи. Запуск проекта можно начать после них.')
+            return None
         if not force and (project_id in self._offered or not needs_launch(studio.db, project_id)):
             return None
         self._offered.add(project_id)

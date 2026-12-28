@@ -132,6 +132,9 @@ def confirm_cloud(studio, source, steps, ctx):
     except (va.VideoAIError, OSError, ValueError) as exc:
         studio.append_chat('AI-менеджер', str(exc))
         return None
+    chain = getattr(studio, 'task_chain', None)
+    if chain is not None and chain.covers(sum(q.usd for q in quotes)):
+        return tuple(quotes)   # 1.3: within the estimate the owner approved for the task chain
     from PySide6.QtWidgets import QMessageBox
     answer = QMessageBox.question(studio, 'Платная обработка видео в Kie.ai', va.confirmation_text(quotes))
     if answer != QMessageBox.StandardButton.Yes:

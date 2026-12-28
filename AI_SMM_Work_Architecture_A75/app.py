@@ -1324,6 +1324,9 @@ class Studio(QMainWindow):
         self.assistant = AssistantController(self)
         from project_launch import ProjectLauncher
         self.launcher = ProjectLauncher(self)
+        from task_chain import TaskChain
+        self.task_chain = TaskChain(self)
+        self.data_root = ROOT   # models and other files of the program (1.3: the OCR model)
         self.core.configure_project_control(ROOT / 'backups')
         # One atomic startup fence for text/model and batch worker attempts.
         # No Qt-local interpretation of which incomplete projects to discard.
@@ -4077,6 +4080,9 @@ class Studio(QMainWindow):
         import photo_tools as pt
         price=pt.kie_edit_price()
         shown=f'${price:.2f}' if price is not None else 'по тарифу Kie'
+        chain=getattr(self,'task_chain',None)
+        if not confirmed and price is not None and chain is not None and chain.covers(price):
+            confirmed=True   # 1.3: within the estimate the owner approved for the task chain
         reply=QMessageBox.Yes if confirmed else QMessageBox.question(self,'Платная правка фото в Kie.ai',
             f'Отправить в Kie.ai ({pt.KIE_EDIT_MODEL}) исходную фотографию'+(' и эталон' if reference else '')+'?\n\n'
             f'Примерная цена: {shown}.\nФото хранится у Kie около 3 дней. Результат сохранится новой версией, оригинал не меняется.',
@@ -4672,6 +4678,10 @@ class Studio(QMainWindow):
         if not msg:return
         launcher=getattr(self,'launcher',None)
         if launcher is not None and not getattr(launcher,'_sending',False) and launcher.intercept(msg):
+            return
+        chain=getattr(self,'task_chain',None)
+        if (chain is not None and not chain._sending and not getattr(launcher,'_sending',False)
+                and chain.intercept(msg)):
             return
         from project_operation_guard import project_operation_busy
         if project_operation_busy(self):
