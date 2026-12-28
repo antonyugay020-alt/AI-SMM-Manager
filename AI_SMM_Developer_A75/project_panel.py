@@ -61,9 +61,8 @@ class WhatNextPanel(QFrame):
         super().__init__()
         self.m = management
         self.setObjectName('whatNext')
-        self.setStyleSheet('QFrame#whatNext{background:#15171a;border:1px solid #26292d;border-radius:12px;}'
-                           'QFrame#adviceCard{background:#1a1c20;border:1px solid #2b2e33;border-radius:9px;}'
-                           'QLabel{background:transparent;}')
+        # Colours come from the window theme (themes.py, 1.2 UI step 3).
+        self.setStyleSheet('QLabel{background:transparent;}')
         lay = QVBoxLayout(self)
         head = QHBoxLayout()
         title = QLabel('ЧТО ДАЛЬШЕ')
