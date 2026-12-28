@@ -382,6 +382,9 @@ def kept_dicts(steps):
     return [step.to_dict() for step in steps]
 
 
+DIALOGUE_NUM_PREDICT=2500   # a plan is a few hundred tokens; the reply text fits well inside
+
+
 CLARIFY_QUESTIONS=(
     (('интервал монтажа','не указано время','начало фрагмента'),
      'С какой по какую секунду обрезать видео? Например: «с 5-й по 10-ю секунду» или «убери первые 2 секунды».'),
@@ -486,7 +489,9 @@ def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     for step in range(5):
         if sum(len(m['content']) for m in messages)>90000:raise ValueError('Контекст диалога превышает доступный объём; требуется сужение чтения')
         response=request_central_dialogue({'model':model,'stream':False,'think':False,'format':contract.schema(),
-            'messages':messages,'options':{'num_ctx':CHAT_NUM_CTX,'temperature':0}},
+            # num_predict: a schema answer that starts repeating itself stops in seconds, not at the
+            # 3-minute limit (owner self-test rc11: one local call hung on «добавь задачу»).
+            'messages':messages,'options':{'num_ctx':CHAT_NUM_CTX,'temperature':0,'num_predict':DIALOGUE_NUM_PREDICT}},
             stage='AI: понимание диалога и выбор действия',timeout=180,attempts=1,report=report)
         raw=response.get('message',{}).get('content','')
         try:plan=contract.validate(json.loads(raw))

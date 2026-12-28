@@ -4718,6 +4718,7 @@ class Studio(QMainWindow):
             self.task_failed('Не удалось прочитать состояние проекта: '+str(exc));return
         self._resolved_dialogue=None;self._dialogue_error=None;self._resolved_card=None
         self.task_dialogue_turn_id=turn_id
+        self._dialogue_message=msg
         worker=DialogueWorker(msg,snapshot,str(self.core.workspace(self.current_project)),self.task_dialogue_turn_id,models)
         worker.card_ready.connect(self._dialogue_card_ready)
         self.dialogue_worker=worker;self.task_worker=worker
@@ -4785,18 +4786,24 @@ class Studio(QMainWindow):
             self.task_worker=None
             self.task_failed('Проект диалога изменился; результат не применён')
             return
+        # 1.2-rc12: «добавь задачу …» does not need the chat model (owner self-test rc11: one
+        # local call ran into its 3-minute limit). When the model fails, save the task from the words.
+        from assistant_controller import task_without_model
+        fallback_task=task_without_model(getattr(self,'_dialogue_message',''),failed=bool(error) or plan is None)
         if intake_pid and intake_turn:
             try:
                 # A model plan is not a completed user action. Keep its durable
                 # receipt recoverable while the plan is applied by the host.
                 self.core.conversations.transition(intake_pid,intake_turn,
-                    'failed' if error or plan is None else 'resolving')
+                    'failed' if (error or plan is None) and fallback_task is None else 'resolving')
             except (ValueError,sqlite3.Error,RuntimeError) as exc:
                 self._dialogue_error='Не удалось подтвердить состояние задания: '+str(exc)
                 error=self._dialogue_error
         self.dialogue_worker=None;self.task_worker=None
         if hasattr(self,'_task_clock'):self._task_clock.stop()
         self.send_button.setEnabled(True)
+        if fallback_task is not None and intake_pid and intake_turn:
+            self.assistant.save_task_without_model(intake_pid,intake_turn,fallback_task);return
         if error:
             self.task_failed('Не удалось понять сообщение: '+error);return
         if plan is None:
