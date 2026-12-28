@@ -138,3 +138,36 @@ def card_needs_confirmation(card, operation, utterance=None) -> bool:
     if card.get('tasks') and asks_to_add_tasks(utterance):
         return True
     return len(card.get('tasks') or []) >= 2 or bool(card.get('requirements'))
+
+
+# 1.2-rc11 (owner self-test rc10): the local chat model took «сделай короткую стратегию … на месяц» for a
+# strategy-plus-calendar bundle and then asked for a posting schedule. A bundle is only what the owner
+# asked for in words: the set itself, or a strategy together with a calendar / content plan.
+_BUNDLE_WORDS = re.compile(r'комплект|пакет\s+документ|все\s+документ|стратеги\w*\s+и\s+'
+                           r'(контент|календар|план\s+публикац)', re.IGNORECASE)
+_STRATEGY = re.compile(r'стратеги', re.IGNORECASE)
+_CALENDAR = re.compile(r'контент[-\s]?план|календар|план\s+публикац|рубрикатор', re.IGNORECASE)
+
+
+def asks_for_bundle(utterance) -> bool:
+    """True when the owner's own words ask for the strategy-and-calendar set, not a single document."""
+    text = str(utterance or '')
+    if _BUNDLE_WORDS.search(text):
+        return True
+    return bool(_STRATEGY.search(text) and _CALENDAR.search(text))
+
+
+def names_one_document(utterance) -> bool:
+    """The owner named exactly one of strategy / calendar and did not ask for the set."""
+    text = str(utterance or '')
+    return (not asks_for_bundle(text)) and bool(_STRATEGY.search(text)) != bool(_CALENDAR.search(text))
+
+
+def single_document_kind(utterance, model_kind):
+    """The one document the owner asked for when a bundle was not asked for."""
+    text = str(utterance or '')
+    if _CALENDAR.search(text):
+        return 'calendar'
+    if _STRATEGY.search(text):
+        return 'strategy'
+    return model_kind if model_kind not in ('none', 'bundle') else 'strategy'

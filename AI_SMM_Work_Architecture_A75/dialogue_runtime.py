@@ -187,6 +187,18 @@ class DialogueContract:
         if any(not isinstance(value[k],str) for k in ('operation','artifact_kind','source_id')) or op not in OPERATIONS or value['artifact_kind'] not in KINDS or value['source_id'] not in s['sources']:
             raise ValueError('Неизвестное действие или источник задания')
         if op not in self.available_operations():raise ValueError('Действие недоступно в текущем состоянии проекта: '+op)
+        if op=='create_bundle' and 'create_text' in self.available_operations():
+            # 1.2-rc11: a bundle only when the owner's words ask for the set (self-test rc10: Gemma made
+            # «короткую стратегию на месяц» a bundle and then asked for a posting schedule).
+            from task_extraction import names_one_document, single_document_kind
+            source=value['source_id']
+            words=self.message if source=='current' else (
+                (s['messages'].get(source) or {}).get('content','') if source.startswith('message:') else '')
+            if names_one_document(words):
+                op=value['operation']='create_text'
+                value['artifact_kind']=single_document_kind(words,value['artifact_kind'])
+                normalizations.append({'field':'operation','from':'create_bundle','to':'create_text',
+                                       'basis':'owner_words_ask_for_one_document'})
         # An operation's fixed output type is host-owned protocol data. This
         # does not infer or change the user's intent; the model chose the tool.
         fixed_kind={'create_bundle':'bundle'}.get(op)
@@ -296,7 +308,7 @@ TOOL_DESCRIPTIONS={
  'clarify':'Задать необходимый вопрос, если намерение или объект действительно неоднозначны.',
  'inspect':'Прочитать выданные документы, сообщения или source_id по ID/range, если для ответа нужен полный контекст.',
  'cancel_pending':'Отменить выбранное pending-задание или вопрос уточнения, сохранив исходное поручение, черновики и документы. source_id=pending или clarification.',
- 'create_bundle':'Создать НОВУЮ стратегию и календарь по текущему запросу. Существующие незавершённые задания сохраняются отдельно.',
+ 'create_bundle':'Создать НОВЫЙ комплект из ДВУХ документов — стратегии и календаря — только когда владелец просит комплект или оба документа сразу. Для одного документа (только стратегия, только контент-план) — create_text. Существующие незавершённые задания сохраняются отдельно.',
  'create_text':'Создать НОВЫЙ текстовый документ по текущему запросу; прежние незавершённые задания не удалять.',
  'revise_saved':'Доработать один сохранённый документ или связанную пару стратегия/календарь по исходному заданию; старые версии сохраняются.',
  'resume':'Продолжить явно выбранную активную либо приостановленную задачу с её собственным исходным заданием и контрольными точками. Только когда владелец прямо просит продолжить, доделать или повторить незавершённое задание; просьба добавить пункт в «Задачи» или новое поручение — не продолжение (автотест rc14: голосовое «добавь в задачи…» запустило 15-минутную повторную проверку).',
