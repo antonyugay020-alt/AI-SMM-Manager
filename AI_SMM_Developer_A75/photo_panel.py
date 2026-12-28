@@ -732,7 +732,14 @@ def save_project_result(studio, project_id, image) -> str:
         studio.register_ready_result(saved, project_id=project_id)
     except Exception as exc:  # the version is saved; publication staging is retried later
         studio.append_chat('Система', 'Версия сохранена, но не добавлена в публикации: ' + str(exc))
-    studio.append_chat('Система', 'Сохранена новая версия фото: ' + Path(saved).name + '. Оригинал не изменён.')
+    try:
+        from post_media import file_names, name_of
+        source = getattr(getattr(studio, 'source', None), 'path', None)
+        shown = name_of(source, file_names(studio.db, project_id)) if source else ''
+    except Exception:
+        shown = ''
+    studio.append_chat('Система', ('Сохранена новая версия фото «' + shown + '»' if shown else 'Сохранена новая версия фото')
+                       + ' — в «Готовое». Оригинал не изменён.')
     return saved
 
 

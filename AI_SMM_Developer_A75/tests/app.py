@@ -59,8 +59,8 @@ def storage_base():
     return ROOT / 'projects'
 
 def document_folder(kind):
-    return {'strategy':'strategies','calendar':'content_plans','plans':'diagrams',
-            'analytics':'reports','tasks':'texts'}.get(kind,'texts')
+    from document_kinds import folder
+    return folder(kind)
 
 def safe_file_label(value):
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', str(value)).strip(' .')[:75] or 'document'
@@ -1260,7 +1260,8 @@ class SectionDropButton(QPushButton):
         super().__init__(title)
         self.kind = kind
         self.owner = owner
-        self.setAcceptDrops(kind in ('strategy','plans','calendar','tasks','analytics'))
+        from document_kinds import KINDS
+        self.setAcceptDrops(kind in KINDS)
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat('application/x-ai-smm-document'):
             event.acceptProposedAction()
@@ -1408,6 +1409,7 @@ class Studio(QMainWindow):
         for key, label in [('overview','⌂  Главная'), ('strategy','◎  Стратегии'),
                            ('plans','▦  Планы и схемы'), ('calendar','▤  Контент-планы'),
                            ('tasks','☑  Задачи'), ('analytics','▥  Аналитика'),
+                           ('library','▧  Справочные материалы'),
                            ('content','▣  Обработка контента'), ('publishing','◷  Публикации')]:
             btn = SectionDropButton(label, key, self)
             btn.setObjectName('navButton')
@@ -1884,9 +1886,8 @@ class Studio(QMainWindow):
             self.update_dashboard()
             self.highlight_navigation(key)
             return
-        labels = {'overview':'Обзор проекта', 'strategy':'Стратегии',
-                  'plans':'Планы и схемы', 'calendar':'Контент-планы',
-                  'tasks':'Задачи', 'analytics':'Аналитика'}
+        from document_kinds import TITLES
+        labels = {'overview':'Обзор проекта', **TITLES}
         self.section_stack.setCurrentIndex(1)
         self.section_title.setText(labels.get(key, 'Проект'))
         self.section_hint.setText('')
@@ -2515,8 +2516,8 @@ class Studio(QMainWindow):
         if not self.current_project:
             QMessageBox.information(self, 'Проект', 'Сначала создайте или выберите проект.')
             return
-        kinds = ['strategy', 'plans', 'calendar', 'tasks', 'analytics']
-        kind = self.active_section if self.active_section in kinds else 'strategy'
+        from document_kinds import KINDS
+        kind = self.active_section if self.active_section in KINDS else 'strategy'
         title, ok = QInputDialog.getText(self, 'Новый документ', 'Название:')
         if not ok or not title.strip(): return
         if self.db.in_transaction:
@@ -2538,7 +2539,8 @@ class Studio(QMainWindow):
             self.document_list.setCurrentRow(self.document_ids.index(doc_id))
 
     def relocate_document(self, doc_id, destination):
-        if not self.current_project or destination not in ('strategy','plans','calendar','tasks','analytics'):
+        from document_kinds import KINDS
+        if not self.current_project or destination not in KINDS:
             return False
         exists = self.core.data.document(self.current_project, doc_id)
         if not exists:
@@ -2560,8 +2562,8 @@ class Studio(QMainWindow):
         if not self.current_project or not self.active_document_id:
             QMessageBox.information(self, 'Перемещение', 'Выберите документ.')
             return
-        sections = [('strategy','Стратегии'), ('plans','Планы и схемы'),
-                    ('calendar','Контент-планы'), ('tasks','Задачи'), ('analytics','Аналитика')]
+        from document_kinds import TITLES
+        sections = list(TITLES.items())
         labels = [label for _, label in sections]
         choice, ok = QInputDialog.getItem(self, 'Переместить документ',
                                          'Выберите раздел:', labels, 0, False)
@@ -2868,7 +2870,8 @@ class Studio(QMainWindow):
         elif doc_id==self.active_document_id:title=self.document_title.text().strip()
         else:title=previous[1]  # another document keeps its own title
         content=content_override if content_override is not None else self.document_editor.toPlainText()
-        if kind not in ('strategy','plans','calendar','tasks','analytics') or not title:
+        from document_kinds import KINDS
+        if kind not in KINDS or not title:
             self.statusBar().showMessage('Проверьте тип и название документа',10000)
             return False
         try:
@@ -4369,8 +4372,8 @@ class Studio(QMainWindow):
 
     def saved_document_message(self, kind, title):
         """A navigation receipt, never the full saved artifact in the dialogue."""
-        section={'strategy':'Стратегии','calendar':'Контент-планы','plans':'Планы и схемы',
-                 'tasks':'Задачи','analytics':'Аналитика'}.get(kind,'Документы проекта')
+        from document_kinds import TITLES
+        section=TITLES.get(kind,'Документы проекта')
         return 'Документ «'+str(title)+'» сохранён в разделе «'+section+'». Откройте его в рабочей области.'
 
     def append_chat(self, speaker, content, created_at=None):

@@ -26,9 +26,10 @@ UPSTREAM = {
     'tasks': ('calendar', 'plans'),
     'analytics': (),
     'strategy': (),
+    'library': (),
 }
 KIND_TITLES = {'strategy': 'Стратегия', 'plans': 'План и схема', 'calendar': 'Контент-план',
-               'tasks': 'Задачи', 'analytics': 'Аналитика'}
+               'tasks': 'Задачи', 'analytics': 'Аналитика', 'library': 'Справочный материал'}
 
 
 def _now():

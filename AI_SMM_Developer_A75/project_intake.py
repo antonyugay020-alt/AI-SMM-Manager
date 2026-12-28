@@ -36,18 +36,26 @@ KINDS = {
     'calendar': 'Контент-планы',
     'tasks': 'Задачи',
     'analytics': 'Аналитика',
+    'library': 'Справочные материалы',
 }
 
-# Words that point at a section, in the file name (weight 3) or text (weight 1).
+# Words that point at a section, in the file name (weight 3) or text (weight 1).  A word counts
+# only at the start of a word («рубрик» is not inside «подрубрика»); ``=`` at the end means the
+# whole word (1.4: «пост» was counted inside «поставщик», and a contract became a content plan).
 KEYWORDS = {
     'strategy': ('стратег', 'позиционир', 'целевая аудитор', 'tone of voice', 'бренд-бук', 'брендбук',
                  'бриф', 'brief', 'strategy', 'миссия', 'ценност', 'конкурент', 'аудитори'),
     'plans': ('план', 'дорожн', 'roadmap', 'этап', 'воронк', 'схем', 'запуск', 'медиаплан', 'бюджет'),
     'calendar': ('контент-план', 'контент план', 'content plan', 'рубрик', 'публикац', 'reels', 'stories',
-                 'сторис', 'пост', 'хэштег', 'хештег', 'caption', 'подпись'),
+                 'сторис', 'пост=', 'посты=', 'поста=', 'постов=', 'посту=', 'постом=', 'постах=', 'постами=', 'хэштег', 'хештег', 'caption', 'подпись'),
     'tasks': ('задач', 'todo', 'to do', 'чек-лист', 'чеклист', 'дедлайн', 'срок', 'ответственн'),
     'analytics': ('отчёт', 'отчет', 'аналитик', 'статистик', 'охват', 'er ', 'engagement', 'kpi',
                   'показател', 'insights', 'результат'),
+    # 1.4: contracts, price lists and company papers are not SMM documents.
+    # Only whole-word-safe stems: «цена» is inside «сцена», «инн» inside «инновации».
+    'library': ('договор', 'соглашени', 'оферт', 'прайс', 'прейскурант', 'price list', 'pricelist',
+                'стоимост', 'реквизит', 'огрн', 'расчётный сч', 'расчетный сч', 'счёт-фактур',
+                'счет-фактур', 'лицензи', 'сертификат', 'поставщик', 'поставк', 'contract', 'invoice'),
 }
 
 
@@ -213,13 +221,19 @@ def _files(paths):
             yield p
 
 
+def _hits(word: str, text: str) -> int:
+    whole = word.endswith('=')
+    core = re.escape(word.rstrip('='))
+    return len(re.findall(r'(?<![0-9a-zа-яё])' + core + (r'(?![0-9a-zа-яё])' if whole else ''), text))
+
+
 def classify_document(name: str, text: str) -> str:
     """Heuristic section for a document: file name counts three times more
     than the text.  Falls back to 'strategy' for briefs and free notes."""
     low_name, low_text = name.lower(), text[:20000].lower()
     scores = {}
     for kind, words in KEYWORDS.items():
-        scores[kind] = sum(3 * low_name.count(w) + min(low_text.count(w), 5) for w in words)
+        scores[kind] = sum(3 * _hits(w, low_name) + min(_hits(w, low_text), 5) for w in words)
     # A table with dates and formats is almost always a content plan.
     if re.search(r'\|\s*(дата|день|date)\s*\|', low_text) and re.search(r'reels|пост|лента|stor', low_text):
         scores['calendar'] += 6
@@ -313,7 +327,9 @@ def ocr_items(items, read) -> int:
 MODEL_SYSTEM = ('Ты помогаешь SMM-менеджеру принять проект, который уже ведётся. Тебе дают список документов '
                 '(имя и начало текста). Для каждого выбери раздел: strategy (стратегия, бриф, бренд), plans '
                 '(планы, этапы, бюджеты), calendar (контент-план, рубрики, посты), tasks (задачи, чек-листы), '
-                'analytics (отчёты, статистика). Ответь JSON: {"sections": {"<номер>": "<раздел>"}}.')
+                'analytics (отчёты, статистика), library (договоры, прайсы, цены, реквизиты, сертификаты и '
+                'прочие справочные бумаги, которые не являются SMM-документом). '
+                'Ответь JSON: {"sections": {"<номер>": "<раздел>"}}.')
 
 
 def classify_with_model(items, *, model, timeout=120, report=None) -> int:
@@ -345,6 +361,8 @@ def classify_with_model(items, *, model, timeout=120, report=None) -> int:
             item = items[int(key)]
         except (ValueError, IndexError):
             continue
+        if item.target == 'library' and kind != 'library':
+            continue    # contract and price words are certain; a model must not turn them into SMM plans
         if item.kind == 'document' and kind in KINDS and item.target != kind:
             item.target = kind
             changed += 1

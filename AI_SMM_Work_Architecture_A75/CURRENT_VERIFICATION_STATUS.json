@@ -6,7 +6,7 @@
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.4-rc1 (decisions Q38–Q39): the task chain picks the file of a media task and runs photo tasks unattended (colour; the Kie edit within the approved price; removal left to the owner); page photos are found by their look; OCR rebuilds lines and tables. Builds on the 1.3 release."
+    "name": "Release candidate 1.4-rc3 (decisions Q38–Q40): the task chain picks the file of a media task and runs photo tasks unattended (colour; the Kie edit within the approved price; removal left to the owner); page photos are found by their look; OCR rebuilds lines and tables. Builds on the 1.3 release. rc2: the media pick and post suggestions use the owner's file names (imports are stored under service names). rc3: section «Справочные материалы» (library) for contracts, price lists and company papers; intake keywords count only at word starts."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -16,6 +16,7 @@
     "last_known_main": "AI SMM / Cross-platform regression passed on main, run 42271570546 (2026-11-06)"
   },
   "unresolved": [
+    "Library section: sorted by contract and price words; a contract that uses none of them goes by the other sections' words and the model",
     "Media pick: by post links, post date and topic, file-name words and the only file of a kind; the picture content is not looked at, so an unclear case is left to the owner on the card",
     "Unattended photo tasks: colour and the Kie edit only; removing an object needs the brush and stays with the owner",
     "Page look: a light colourless page with dark marks is a candidate; it becomes a document only with 40+ letters read well",
@@ -53,6 +54,6 @@
     "rc3_fix": "weekly content plans read whole; checked on the database of the 1.3-rc2 owner run (20 posts instead of 6) and by test_v13_plan_by_weeks",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
     "previous_release": "1.2",
-    "note_next": "1.4 needs one free selective owner self-test of 1.4-rc1 (intake, media_chain)"
+    "note_next": "1.4 needs one free selective owner self-test of 1.4-rc3 (intake, media_chain)"
   }
 }
