@@ -256,6 +256,12 @@ def _prepare_response_contract(payload):
     return prepared, mode
 
 
+def local_runner_crashed(body: str) -> bool:
+    """Ollama's answer when the model process died (out of video memory, a driver fault)."""
+    low = str(body or '').casefold()
+    return 'process has terminated' in low or 'runner process has terminated' in low
+
+
 def _request_chat(payload, *, stage, timeout=300, attempts=2, report=None,
                  endpoint='http://127.0.0.1:11434/api/chat'):
     """Single model transport boundary for generation and validation roles.
@@ -279,7 +285,10 @@ def _request_chat(payload, *, stage, timeout=300, attempts=2, report=None,
         req = urllib.request.Request(endpoint,
             data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
             headers={'Content-Type': 'application/json'})
-    for attempt in range(1, attempts + 1):
+    attempt = 0
+    crash_retried = False
+    while attempt < attempts:
+        attempt += 1
         scope=_CASE_DEADLINE.get()
         role=_MODEL_CALL_ROLE.get()
         if scope is not None and role=='author' and scope.get('aborted_on_model_timeout'):
@@ -380,6 +389,12 @@ def _request_chat(payload, *, stage, timeout=300, attempts=2, report=None,
             body = _provider_response_body(BytesIO(raw_error))
             error = ProviderHTTPError(stage, exc.code, body)
             retry = exc.code in (500, 502, 503, 504) and attempt < attempts
+            if (not retry and not crash_retried and cloud_model is None
+                    and local_runner_crashed(raw_error.decode('utf-8', 'replace'))):
+                # 1.4: Ollama restarts a crashed model runner on the next request; one more try,
+                # even for single-attempt calls such as the dialogue (owner run 1.4-rc3).
+                crash_retried, retry = True, True
+                attempts += 1
             if report:
                 report('ollama_call' if cloud_model is None else 'cloud_model_call',
                        stage_name=stage, attempt=attempt,
@@ -388,6 +403,8 @@ def _request_chat(payload, *, stage, timeout=300, attempts=2, report=None,
                        error_type='ProviderHTTPError', http_status=exc.code,
                        response_body_chars=len(body), retry_scheduled=retry)
             if retry:
+                if crash_retried and attempt == attempts - 1:
+                    time.sleep(2)
                 continue
             raise error from exc
         except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
