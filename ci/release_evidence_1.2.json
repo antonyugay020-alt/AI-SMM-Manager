@@ -1,0 +1,70 @@
+{
+  "source_fingerprint": "858e1b630f9e0d02bba792924f9adbf9d6f54e4ee8a34db514a88ed020d6e0ea",
+  "tested_at": "2026-12-28T17:03:31+05:00",
+  "version": "1.2",
+  "tested_candidate": "1.2-rc12",
+  "tested_commit": "f09318cf61079971d93ff058d888cfc4a7bed4c1",
+  "note": "Исходники 1.2 = 1.2-rc12 + номер версии, описание выпуска и QA_EVIDENCE. Автотест владельца 28.12.2026 на RTX 2080: 22/22 PASS, обе сессии код 0.",
+  "checks": {
+    "regression_linux_windows": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/regression_linux_windows.md",
+      "note": "CI 4+4 шарда и gate зелёные на 1.2-rc12 (сборка #47); release.yml повторяет регрессию на коммите выпуска"
+    },
+    "graph_links": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/graph_links.md",
+      "note": "graphify cycles: циклов нет; вызывающие изменённых символов 1.2-rc1…rc12 проверены; полная проверка кода 28.12.2026"
+    },
+    "owner_project_brief": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.1 PASS; автотест launch, chat_actions, document_buttons PASS"
+    },
+    "owner_strategy": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.2 PASS; автотест strategy PASS"
+    },
+    "owner_plan_diagram": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.3 PASS; автотест plan PASS"
+    },
+    "owner_content_plan": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.4 PASS; автотест content_plan PASS"
+    },
+    "owner_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.5 PASS; автотест photo_color, photo_remove, photo_kie, photo_manual, video, video_kie, video_editor PASS"
+    },
+    "owner_post_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.6 PASS; автотест publications PASS"
+    },
+    "owner_package": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.7 PASS; автотест publications (index.html) PASS"
+    },
+    "owner_restart": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.8 PASS; автотест restart PASS"
+    },
+    "owner_voice_and_text": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.9 PASS; автотест voice PASS"
+    },
+    "owner_project_intake": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "п.10 PASS; автотест intake PASS"
+    }
+  }
+}
