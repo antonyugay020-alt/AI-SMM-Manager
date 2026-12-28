@@ -15,9 +15,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 TRASH_DAYS = 30
-KINDS = ('strategy', 'plans', 'calendar', 'tasks', 'analytics')
-KIND_TITLES = {'strategy': 'Стратегии', 'plans': 'Планы и схемы', 'calendar': 'Контент-планы',
-               'tasks': 'Задачи', 'analytics': 'Аналитика'}
+from document_kinds import KINDS, TITLES as KIND_TITLES
 
 
 def _now():

@@ -16,8 +16,7 @@ import re
 import sqlite3
 from project_file_boundary import require_managed_file
 
-FOLDERS={'strategy':'strategies','plans':'diagrams','calendar':'content_plans',
-         'tasks':'texts','analytics':'reports'}
+from document_kinds import FOLDERS
 
 
 def _stem(title, document_id):

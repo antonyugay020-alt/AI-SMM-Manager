@@ -82,8 +82,7 @@ def _document_exports(db, root, project_id, selected_ids):
                 safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', other_title).strip(' .')[:75] or 'document'
                 key = safe + '_' + other_id[:8]
                 all_stems.setdefault(key, set()).add(other_id)
-    folder_by_kind = {'strategy':'strategies', 'calendar':'content_plans',
-                      'plans':'diagrams', 'analytics':'reports', 'tasks':'texts'}
+    from document_kinds import FOLDERS as folder_by_kind
     for ident in identifiers:
         if not isinstance(ident, str) or not re.fullmatch(r'[a-f0-9]{32}', ident):
             raise ValueError('Недопустимый идентификатор документа')

@@ -409,6 +409,11 @@ def scan_image(path: Path) -> bool:
     return font is not None
 
 
+# Where each sample of «Принять проект» must land (titles as the program shows them).
+INTAKE_SECTIONS = {'Бриф аптеки': 'strategy', 'Бриф 2024': 'strategy', 'контент-план ноябрь': 'calendar',
+                   'отчёт октябрь': 'analytics', 'отчёт сентябрь': 'analytics', 'скан прайса': 'library',
+                   'прайс таблица': 'library', 'IMG 20261203 101512': 'library'}
+
 TABLE_ROWS = (('Товар', 'Упаковка', 'Цена'), ('Витамин С', '30 таблеток', '320'),
               ('Термометр', '1 шт.', '450'), ('Бинт', '5 м', '90'))
 PAGE_TEXT = ('Договор поставки № 14', 'Поставщик обязуется поставлять витамины и средства',
@@ -1536,6 +1541,12 @@ class Session:
         require(report, 'нет «Отчёта о приёме проекта»')
         require(len(originals) == 10, 'оригиналы изменены')
         require(all(legacy.values()), 'не прочитан файл: ' + ', '.join(n for n, ok in legacy.items() if not ok))
+        # 1.4: each document lands in its own section (a contract is no content plan).
+        placed = {t: k for k, t in docs}
+        wrong = [f'«{title}» в «{placed[title]}», нужно «{want}»' for title, want in INTAKE_SECTIONS.items()
+                 if title in placed and placed[title] != want]
+        details['разделы'] = placed
+        require(not wrong, 'документ не в своём разделе: ' + '; '.join(wrong))
         found = [w for w in ('ПРАЙС', 'Витамин', 'Термометр', 'Доставка') if w.lower() in scan_text.lower()]
         details['скан: найдены слова'] = found
         notes = []
