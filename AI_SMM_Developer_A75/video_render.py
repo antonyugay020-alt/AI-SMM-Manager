@@ -292,7 +292,8 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
         graph.append(f"[{cur_v}][ovs{j}]overlay=x='{x}':y='{y}':enable='between(t,{_n(ov.start)},{_n(ov.end)})'"
                      f':eval=frame:eof_action=pass[ovb{j}]')
         cur_v = f'ovb{j}'
-        if ov.kind == 'video' and ov.volume > 0:
+        # A silent clip has no [k:a]: asking for it failed the whole export (review 28.12.2026).
+        if ov.kind == 'video' and ov.volume > 0 and _overlay_has_audio(ov):
             ms = int(ov.start * 1000)
             graph.append(f'[{k}:a]asetpts=PTS-STARTPTS,volume={_n(ov.volume)},adelay={ms}|{ms},aresample=48000,'
                          f'aformat=sample_fmts=fltp:channel_layouts=stereo[ova{j}]')
@@ -422,6 +423,17 @@ def _run(args, cwd, *, total, progress=None, cancel=None, popen=subprocess.Popen
     code = proc.wait()
     reader.join(timeout=5)
     return code, ''.join(tail)
+
+
+def _overlay_has_audio(ov) -> bool:
+    if ov.has_audio is not None:
+        return bool(ov.has_audio)
+    try:
+        from video_extras import probe
+        ov.has_audio = bool(probe(ov.path).has_audio)
+    except Exception:
+        ov.has_audio = False
+    return ov.has_audio
 
 
 def render(project: VideoProject, output, *, preview=False, progress=None, cancel=None, nvenc=None,

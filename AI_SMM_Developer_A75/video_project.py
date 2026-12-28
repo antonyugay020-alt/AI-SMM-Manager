@@ -121,6 +121,7 @@ class Overlay:
     volume: float = 0.0             # звук наложенного видео (обычно без звука)
     keyframes: list = field(default_factory=list)
     look: Look = field(default_factory=Look)
+    has_audio: bool | None = None   # есть ли звуковая дорожка (None — не проверено, проверит сборка)
 
     @property
     def kind(self) -> str:
@@ -330,10 +331,20 @@ class VideoProject:
         self.texts.append(item)
         return item
 
-    def add_music(self, path, start=0.0, duration=None, **kw) -> Music:
+    def add_music(self, path, start=0.0, duration=None, source_duration=None, **kw) -> Music:
         if kind_of(path) != 'audio':
             raise ProjectError('На дорожку «Музыка» можно положить только звук (mp3, wav, m4a…)')
-        length = duration if duration else max(MIN_CLIP, self.main_duration() - float(start)) or 10.0
+        if duration:
+            length = float(duration)
+        else:
+            # Up to the end of the video; on an empty timeline (or past its end) the whole track, or 10 s
+            # when its length is unknown. It used to get 0.2 s there (review 28.12.2026).
+            rest = self.main_duration() - float(start)
+            track = float(source_duration) if source_duration and source_duration > 0 else None
+            if rest > MIN_CLIP:
+                length = min(rest, track) if track else rest
+            else:
+                length = track or 10.0
         item = Music(path=str(path), start=max(0.0, float(start)), duration=float(length), **kw)
         self.music.append(item)
         return item

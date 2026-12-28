@@ -677,7 +677,7 @@ class Inspector(QScrollArea):
             self.number('Размер (доля ширины)', item.scale, 0.02, 2, 0.01, lambda v: setattr(item, 'scale', v))
             self.number('Прозрачность', item.opacity, 0, 1, 0.05, lambda v: setattr(item, 'opacity', v))
             self.number('Появление, с', item.fade, 0, 3, 0.1, lambda v: setattr(item, 'fade', v))
-            if item.kind == 'video':
+            if item.kind == 'video' and item.has_audio is not False:
                 self.number('Громкость', item.volume, 0, 2, 0.05, lambda v: setattr(item, 'volume', v))
             row = QHBoxLayout()
             add = QPushButton('◆ Ключевой кадр здесь')
@@ -1041,7 +1041,7 @@ class VideoEditorWidget(QWidget):
         return [c.path for c in self.project.clips if c.kind == 'video']
 
     def add_files(self, paths, *, row='main', at=None, index=None):
-        from video_extras import VideoExtraError, probe
+        from video_extras import VideoExtraError, audio_duration, probe
         added, problems = [], []
         self.checkpoint()
         for path in paths:
@@ -1050,13 +1050,16 @@ class VideoEditorWidget(QWidget):
                 if kind == 'audio' or row == 'music':
                     if kind != 'audio':
                         raise vp.ProjectError(Path(path).name + ': на дорожку «Музыка» — только звук')
-                    added.append(self.project.add_music(path, start=at or 0.0))
+                    added.append(self.project.add_music(path, start=at or 0.0,
+                                                        source_duration=audio_duration(path)))
                 elif row == 'overlays':
-                    duration = 3.0
+                    duration, extra = 3.0, {}
                     if kind == 'video':
-                        duration = min(probe(path).duration or 3.0, 10.0)
+                        info = probe(path)
+                        duration = min(info.duration or 3.0, 10.0)
+                        extra['has_audio'] = bool(info.has_audio)
                     added.append(self.project.add_overlay(path, at if at is not None else self.timeline.playhead,
-                                                          duration))
+                                                          duration, **extra))
                 else:
                     if kind == 'video':
                         info = probe(path)
@@ -1239,8 +1242,13 @@ class VideoEditorWidget(QWidget):
             self._start_playback()
             return
         import video_render as vr
+        from uuid import uuid4
         snapshot = vp.VideoProject.from_dict(self.project.to_dict())
-        target = Path(tempfile.gettempdir()) / f'aismm_preview_{id(self)}.mp4'
+        # A new file for every render: on Windows the player keeps the previous preview open after a
+        # pause, and writing over it failed with WinError 32 (review 28.12.2026).
+        old_file = self.preview_file
+        self._release_player()
+        target = Path(tempfile.gettempdir()) / f'aismm_preview_{id(self)}_{uuid4().hex[:8]}.mp4'
 
         def work(job):
             return vr.render(snapshot, target, preview=True, progress=job.progress.emit, cancel=lambda: job.cancelled)
@@ -1248,8 +1256,19 @@ class VideoEditorWidget(QWidget):
         def done(path):
             self.preview_file, self.preview_stamp = str(path), stamp
             self.status('')
+            if old_file and old_file != str(path):
+                try:
+                    Path(old_file).unlink()
+                except OSError:
+                    pass
             self._start_playback()
         self.run_job(work, done, 'Предпросмотр')
+
+    def _release_player(self):
+        """Let go of the preview file the player holds."""
+        if self.player is not None:
+            self.player.stop()
+            self.player.setSource(QUrl())
 
     def _start_playback(self):
         if self.player is None:
@@ -1295,7 +1314,7 @@ class VideoEditorWidget(QWidget):
 
         def done(path):
             self.status('Ролик собран: ' + Path(path).name + (' (+ субтитры .srt рядом)' if srt else ''))
-            self.studio.video_done(path, project_id=pid)
+            self.studio.video_done(path, project_id=pid, from_editor=True)
             self.last_export = Path(path)
             self._show_in_project(pid, str(Path(path).resolve()))
         return self.run_job(work, done, 'Экспорт')
@@ -1325,6 +1344,7 @@ class VideoEditorWidget(QWidget):
             return None
         speech = vp.VideoProject.from_dict(self.project.to_dict())
         speech.overlays, speech.texts, speech.music, speech.cues = [], [], [], []
+        owner = self.project_id   # the montage the phrases belong to
 
         def work(job):
             folder = Path(tempfile.mkdtemp(prefix='aismm_subs_'))
@@ -1340,6 +1360,10 @@ class VideoEditorWidget(QWidget):
                 shutil.rmtree(folder, ignore_errors=True)
 
         def done(cues):
+            if self.project_id != owner:
+                # Another project was opened while speech was recognised (review 28.12.2026).
+                self.status('Субтитры не добавлены: за это время открыт другой проект. Запустите распознавание снова.')
+                return
             if not cues:
                 self.status('Речь в клипах не найдена.')
                 return

@@ -54,7 +54,7 @@ class WorkerBudgetContractTests(unittest.TestCase):
     def test_production_qt_workers_enforce_same_transport_boundary(self):
         from pathlib import Path
         src=(Path(__file__).resolve().parents[2]/'AI_SMM_Work_Architecture_A75'/'app.py').read_text(encoding='utf-8')
-        self.assertIn("worker_model_budget('dialogue')",src)
+        self.assertIn("worker_model_budget('dialogue',cold_start_seconds(central))",src)
         self.assertIn("worker_model_budget('content')",src)
         self.assertIn('run_text_task(original,self.context',src)
 

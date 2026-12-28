@@ -382,7 +382,7 @@ def kept_dicts(steps):
     return [step.to_dict() for step in steps]
 
 
-DIALOGUE_NUM_PREDICT=2500   # a plan is a few hundred tokens; the reply text fits well inside
+DIALOGUE_NUM_PREDICT=4096   # a plan is a few hundred tokens; a long advice reply still fits (≈100 s on an RTX 2080)
 
 
 CLARIFY_QUESTIONS=(
@@ -445,6 +445,7 @@ def launch_step_plan(contract,message):
 def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     from media_commands import PROMPT_RULE
     from central_dialogue_transport import request_central_dialogue
+    from ollama_resilience import StructuredResponseError
     contract=DialogueContract(message,snapshot,turn_id)
     launch=launch_step_plan(contract,message)
     if launch is not None:
@@ -488,12 +489,17 @@ def understand_dialogue(message,snapshot,*,model,report=None,turn_id=None):
     failure=None
     for step in range(5):
         if sum(len(m['content']) for m in messages)>90000:raise ValueError('Контекст диалога превышает доступный объём; требуется сужение чтения')
-        response=request_central_dialogue({'model':model,'stream':False,'think':False,'format':contract.schema(),
-            # num_predict: a schema answer that starts repeating itself stops in seconds, not at the
-            # 3-minute limit (owner self-test rc11: one local call hung on «добавь задачу»).
-            'messages':messages,'options':{'num_ctx':CHAT_NUM_CTX,'temperature':0,'num_predict':DIALOGUE_NUM_PREDICT}},
-            stage='AI: понимание диалога и выбор действия',timeout=180,attempts=1,report=report)
-        raw=response.get('message',{}).get('content','')
+        try:
+            response=request_central_dialogue({'model':model,'stream':False,'think':False,'format':contract.schema(),
+                # num_predict: a schema answer that starts repeating itself stops in seconds, not at the
+                # 3-minute limit (owner self-test rc11: one local call hung on «добавь задачу»).
+                'messages':messages,'options':{'num_ctx':CHAT_NUM_CTX,'temperature':0,'num_predict':DIALOGUE_NUM_PREDICT}},
+                stage='AI: понимание диалога и выбор действия',timeout=180,attempts=1,report=report)
+            raw=response.get('message',{}).get('content','')
+        except StructuredResponseError as exc:
+            # A reply cut at num_predict is broken JSON: handle it like any invalid plan (one more
+            # attempt, then a question to the owner), not as a failed turn (review 28.12.2026).
+            raw=exc.response_text
         try:plan=contract.validate(json.loads(raw))
         except (ValueError,TypeError) as exc:
             if failure is not None:

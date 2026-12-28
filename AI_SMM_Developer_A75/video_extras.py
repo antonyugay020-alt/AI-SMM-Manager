@@ -105,6 +105,19 @@ def probe(path, *, run=subprocess.run, which=shutil.which) -> ClipInfo:
     return ClipInfo(width, height, duration, has_audio)
 
 
+def audio_duration(path, *, run=subprocess.run, which=shutil.which):
+    """Length of a sound file in seconds, or None when ffprobe cannot tell."""
+    if not which('ffprobe'):
+        return None
+    try:
+        proc = _call(run, ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(path)],
+                     timeout=60)
+        value = float((json.loads(proc.stdout or '{}').get('format') or {}).get('duration'))
+    except (VideoExtraError, TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 # --------------------------------------------------------------------------
 # Joining clips
 # --------------------------------------------------------------------------

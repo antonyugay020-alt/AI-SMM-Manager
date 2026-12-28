@@ -333,8 +333,10 @@ class DialogueWorker(QThread):
             save_turn(self.workspace,self.turn_id,status='understanding',utterance=self.message,
                       project_id=self.snapshot['project_id'],snapshot=self.snapshot)
             from execution_time_budget import worker_model_budget
-            with worker_model_budget('dialogue'), capture_task(self.workspace,self.message):
-                plan=understand_dialogue(self.message,self.snapshot,model=self.models.get('central') or CENTRAL_MODEL,
+            from local_chat import cold_start_seconds
+            central=self.models.get('central') or CENTRAL_MODEL
+            with worker_model_budget('dialogue',cold_start_seconds(central)), capture_task(self.workspace,self.message):
+                plan=understand_dialogue(self.message,self.snapshot,model=central,
                     turn_id=self.turn_id,report=lambda stage,**details:self.progress.emit({'stage':stage,**details}))
                 from assistant_controller import run_extraction
                 self.card_ready.emit(run_extraction(self.message,self.snapshot,plan,self.models))
@@ -4799,11 +4801,16 @@ class Studio(QMainWindow):
             except (ValueError,sqlite3.Error,RuntimeError) as exc:
                 self._dialogue_error='Не удалось подтвердить состояние задания: '+str(exc)
                 error=self._dialogue_error
+                fallback_task=None  # the turn is not ready to publish: report the failure instead
         self.dialogue_worker=None;self.task_worker=None
         if hasattr(self,'_task_clock'):self._task_clock.stop()
         self.send_button.setEnabled(True)
         if fallback_task is not None and intake_pid and intake_turn:
-            self.assistant.save_task_without_model(intake_pid,intake_turn,fallback_task);return
+            try:
+                self.assistant.save_task_without_model(intake_pid,intake_turn,fallback_task)
+            except (ValueError,sqlite3.Error,RuntimeError,OSError) as exc:
+                self.task_failed('Задача не сохранена: '+str(exc))
+            return
         if error:
             self.task_failed('Не удалось понять сообщение: '+error);return
         if plan is None:
@@ -5650,15 +5657,17 @@ class Studio(QMainWindow):
             self.append_chat('AI-менеджер',response if failure_saved else
                 'Сохранение ошибки ожидает восстановления. '+response)
 
-    def video_done(self, path, *, project_id=None):
+    def video_done(self, path, *, project_id=None, from_editor=False):
         # Worker callbacks must never infer their owner from active GUI selection.
         pid = project_id
         try:
             if not isinstance(pid, str) or not pid:
                 raise ValueError('Missing immutable video worker project identity')
-            args=self._semantic_media_publication(pid,'video')
+            # The montage editor's export belongs to no chat turn: a chat photo or video job running
+            # at the same time must neither reject it nor be closed by it (review 28.12.2026).
+            args={} if from_editor else self._semantic_media_publication(pid,'video')
             self.core.publish_result(pid, 'video', path, active_project_id=pid,**args)
-            self._semantic_media_accepted(pid,'video')
+            if not from_editor:self._semantic_media_accepted(pid,'video')
             if self.current_project == pid:
                 self.register_ready_result(str(Path(path).resolve()),project_id=pid)
                 self.append_chat('Система', 'Видео сохранено отдельным файлом: ' + str(path))
