@@ -58,6 +58,7 @@ class ChainTask:
     estimate: float     # USD, 0 when free
     media: str = ''     # 1.4: the photo or video a media task edits (chosen by media_pick or on the card)
     media_why: str = ''
+    media_name: str = ''    # the owner's name of the file (imports are stored under a service name)
 
     @property
     def message(self) -> str:
@@ -144,7 +145,7 @@ def card_text(mine, theirs, *, local=False, pending_consent=False) -> str:
         price = f' — около ${t.estimate:.2f}' if t.estimate else ''
         lines.append(f'{i}. {t.title}{price}')
         if t.kind in ('photo', 'video'):
-            lines.append(f'   файл: {Path(t.media).name} ({t.media_why})' if t.media else
+            lines.append(f'   файл: {t.media_name or Path(t.media).name} ({t.media_why})' if t.media else
                          '   файл не найден однозначно — выберите его в карточке')
     if theirs:
         lines += ['', f'Остаются вам ({len(theirs)}): ' + '; '.join(t.title for t in theirs[:8])
@@ -204,7 +205,7 @@ def is_media(task) -> bool:
     return task.kind in ('photo', 'video')
 
 
-def make_dialog(text, mine, parent=None, choices=None):
+def make_dialog(text, mine, parent=None, choices=None, names=None):
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
                                    QVBoxLayout)
     choices = choices or {}
@@ -231,7 +232,7 @@ def make_dialog(text, mine, parent=None, choices=None):
                     combo.addItem('— выберите файл —', '')
                     for path in [t.media] + [p for p in choices.get(t.id, []) if p != t.media]:
                         if path:
-                            combo.addItem(Path(path).name, path)
+                            combo.addItem((names or {}).get(str(Path(path))) or Path(path).name, path)
                     combo.setCurrentIndex(1 if t.media else 0)
                     combo.setToolTip(t.media_why or 'Программа не нашла файл однозначно')
                     combo.currentIndexChanged.connect(
@@ -263,7 +264,7 @@ def make_dialog(text, mine, parent=None, choices=None):
                     if not path:
                         continue          # a media task without its file is not run
                     if path != t.media:
-                        t = replace(t, media=path, media_why='выбран вами')
+                        t = replace(t, media=path, media_why='выбран вами', media_name=combo.currentText())
                 out.append(t)
             return out
 
@@ -354,12 +355,14 @@ class TaskChain:
         import media_pick as mp
         files = mp.project_files(self.studio)
         posts, links = mp.plan_context(self.studio.db, project_id)
+        self.names = mp.file_names(self.studio.db, project_id)
         out = []
         for t in mine:
             if is_media(t):
-                found = mp.pick(t.message, t.kind, files, posts=posts, links=links)
+                found = mp.pick(t.message, t.kind, files, posts=posts, links=links, names=self.names)
                 self.choices[t.id] = found.choices
-                t = replace(t, media=found.path, media_why=found.why())
+                t = replace(t, media=found.path, media_why=found.why(),
+                            media_name=mp.name_of(found.path, self.names) if found.path else '')
             out.append(t)
         return out
 
@@ -376,7 +379,8 @@ class TaskChain:
             return None
         local, pending = self._mode(project_id)
         dialog = make_dialog(card_text(mine, theirs, local=local, pending_consent=pending), mine,
-                             parent=self._parent(), choices=getattr(self, 'choices', {}))
+                             parent=self._parent(), choices=getattr(self, 'choices', {}),
+                             names=getattr(self, 'names', {}))
         self._exec(dialog)
         chosen = dialog.selected()
         if dialog.choice == RUN and chosen:
@@ -430,7 +434,7 @@ class TaskChain:
         studio.last_task_error = ''   # a failure reported later belongs to this task
         self.media = None
         if is_media(task) and not self._select_media(task.media):
-            self._failed(f'не удалось открыть файл «{Path(task.media).name}» в «Обработке контента»')
+            self._failed(f'не удалось открыть файл «{task.media_name or Path(task.media).name}» в «Обработке контента»')
             return False
         self._set_status(task, 'doing')
         draft = studio.message.toPlainText()
