@@ -1,5 +1,16 @@
 # Проверка связей по графу Graphify
 
+## 1.4 (29.12.2026)
+
+`graphify cycles`: циклов импорта нет. Вызывающие изменённых символов проверены:
+`route_instruction` (app.route_photo_tools), `run_kie` и `save_version` (photo_panel,
+owner_self_test; кнопки подключены явно), `scan` и `ocr_items` (project_panel),
+`classify_document` и `classify_with_model` (project_intake, project_panel), `suggest` и
+`file_date` (media_pick, publication_panel), `document_folder` (app.export_document_files),
+`save_project_result` (photo_panel). Новые модули media_pick.py и document_kinds.py есть в
+REQUIRED_FILES release_guard.py. Список разделов собран в document_kinds.py и используется
+всеми местами, где раньше был вписан вручную.
+
 ## 1.3 (28.12.2026)
 
 `graphify cycles`: циклов импорта нет. Вызывающие изменённых символов проверены:

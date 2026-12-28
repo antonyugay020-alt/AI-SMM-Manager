@@ -1,0 +1,70 @@
+{
+  "source_fingerprint": "0be24e4244a68565a4e870803d9a5538e7f43aafb616c0ab08f67b129280ee0d",
+  "tested_at": "2026-12-29T01:25:00+05:00",
+  "version": "1.4",
+  "tested_candidate": "1.4-rc4",
+  "tested_commit": "6eaf1d126320970d1d56a616537bcfa4e35e6607",
+  "note": "Исходники 1.4 = 1.4-rc4 + номер версии, описание выпуска и QA_EVIDENCE. Выборочный бесплатный автотест владельца 1.4-rc4 29.12.2026 на RTX 2080: intake и media_chain PASS, сессия код 0. Остальное не менялось: полный автотест 1.2-rc12 22/22 и выборочный 1.3-rc2.",
+  "checks": {
+    "regression_linux_windows": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/regression_linux_windows.md",
+      "note": "CI 4+4 шарда и gate зелёные на PR 70–73; release.yml повторяет регрессию на коммите выпуска"
+    },
+    "graph_links": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/graph_links.md",
+      "note": "graphify cycles: циклов нет; вызывающие изменённых в 1.4 символов проверены"
+    },
+    "owner_project_brief": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_strategy": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_plan_diagram": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_content_plan": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "1.4: фото-задача цепочкой — выбор файла, цвет, сохранение без окон — PASS (автотест 1.4-rc4); прочее PASS по 1.2-rc12"
+    },
+    "owner_post_media": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "1.4: подсказки берут имена владельца — проверено тестами в окне программы; привязка PASS по 1.2-rc12"
+    },
+    "owner_package": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_restart": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_voice_and_text": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "не менялось в 1.4; PASS по автотесту 1.2-rc12"
+    },
+    "owner_project_intake": {
+      "status": "PASS",
+      "evidence_file": "QA_EVIDENCE/owner_checklist.md",
+      "note": "1.4: фото страницы по виду, таблица со скана, раздел каждого документа — PASS (автотест 1.4-rc4)"
+    }
+  }
+}

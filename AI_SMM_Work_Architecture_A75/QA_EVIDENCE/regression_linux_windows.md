@@ -1,5 +1,16 @@
 # Регрессия Linux + Windows
 
+## Выпуск 1.4
+
+Выпуск 1.4 = кандидат 1.4-rc4 (коммит 6eaf1d1) + номер версии, описание выпуска и QA_EVIDENCE.
+CI на PR 70–73: ubuntu и windows по 4 шарда, gate и independent reviewer — success.
+Сборка 1.4-rc4: «AI SMM / Release build» #55, запуск 52376561911, success.
+Выпуск 1.4 собирается тем же workflow: перед упаковкой полная регрессия проходит заново на
+коммите выпуска.
+
+## Выпуск 1.3
+
+
 Выпуск 1.3 = кандидат 1.3-rc3 (коммит 105c0d4) + номер версии, описание выпуска и QA_EVIDENCE.
 CI на PR 66, 67 и 68: ubuntu и windows по 4 шарда, gate и independent reviewer — success.
 Сборка 1.3-rc2: «AI SMM / Release build» #50, запуск 52344214778, success.
