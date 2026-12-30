@@ -87,6 +87,11 @@ class Clip:
     look: Look = field(default_factory=Look)
     source_duration: float | None = None
     has_audio: bool = True
+    # 1.5: эффекты [[ключ, сила], …], движение кадра, стабилизация, голос
+    effects: list = field(default_factory=list)
+    keyframes: list = field(default_factory=list)   # ClipKey, время — от начала клипа на шкале
+    stabilize: int = 0                              # 0 — выкл., 5…40 — сила сглаживания
+    voice: str = 'none'
 
     @property
     def kind(self) -> str:
@@ -95,6 +100,16 @@ class Clip:
     @property
     def duration(self) -> float:
         return max(MIN_CLIP, (self.src_out - self.src_in) / (self.speed or 1.0))
+
+
+@dataclass
+class ClipKey:
+    """Положение кадра клипа: сдвиг кадрирования (0…1), масштаб (1 — как есть) и поворот (градусы)."""
+    t: float
+    x: float = 0.5
+    y: float = 0.5
+    zoom: float = 1.0
+    rotate: float = 0.0
 
 
 @dataclass
@@ -122,6 +137,9 @@ class Overlay:
     keyframes: list = field(default_factory=list)
     look: Look = field(default_factory=Look)
     has_audio: bool | None = None   # есть ли звуковая дорожка (None — не проверено, проверит сборка)
+    chroma: str = ''                # 1.5: цвет фона, который убрать (#00ff00); пусто — выкл.
+    chroma_similarity: float = 0.18
+    chroma_blend: float = 0.08
 
     @property
     def kind(self) -> str:
@@ -194,6 +212,9 @@ def _build(cls, data):
         kwargs['look'] = _build(Look, kwargs.get('look'))
     if cls is Overlay:
         kwargs['keyframes'] = [_build(Keyframe, k) for k in kwargs.get('keyframes') or []]
+    if cls is Clip:
+        kwargs['keyframes'] = [_build(ClipKey, k) for k in kwargs.get('keyframes') or []]
+        kwargs['effects'] = [[str(k), int(a)] for k, a in kwargs.get('effects') or []]
     return cls(**kwargs)
 
 
@@ -208,6 +229,8 @@ class VideoProject:
     cues: list = field(default_factory=list)
     subtitle_style: SubtitleStyle = field(default_factory=SubtitleStyle)
     title: str = 'Новый ролик'
+    beats: list = field(default_factory=list)       # 1.5: удары музыки на шкале, секунды
+    tempo: float = 0.0
 
     # ---------------------------------------------------------- размеры и время
     @property
@@ -302,9 +325,57 @@ class VideoProject:
         right.id = new_id()
         right.src_in = round(cut, 3)
         right.transition = 'none'
+        if clip.keyframes:
+            # Движение кадра не прыгает на разрезе: обе части продолжают его с того же положения.
+            x, y, z, r = clip_transform(clip, offset)
+            right.keyframes = [ClipKey(0.0, x, y, z, r)] + [ClipKey(round(k.t - offset, 3), k.x, k.y, k.zoom, k.rotate)
+                                                            for k in clip.keyframes if k.t > offset]
+            clip.keyframes = [k for k in clip.keyframes if k.t < offset] + [ClipKey(round(offset, 3), x, y, z, r)]
+        # Наезд, отъезд и «в чёрное» относятся к краям: у левой части нет конца, у правой — начала.
+        clip.effects = [e for e in clip.effects if e[0] not in ('fade_out',)]
+        right.effects = [e for e in right.effects if e[0] not in ('fade_in', 'flash_in')]
         clip.src_out = round(cut, 3)
         self.clips.insert(index + 1, right)
         return right
+
+    def set_clip_keyframe(self, clip_id, t: float, *, x=None, y=None, zoom=None, rotate=None) -> ClipKey:
+        """Ключевой кадр движения клипа в момент ``t`` (от начала клипа); существующий рядом — обновить."""
+        _, clip = self.find(clip_id)
+        t = round(_clamp(float(t), 0.0, clip.duration), 3)
+        now = clip_transform(clip, t)
+        key = next((k for k in clip.keyframes if abs(k.t - t) < 0.05), None)
+        if key is None:
+            key = ClipKey(t=t, x=now[0], y=now[1], zoom=now[2], rotate=now[3])
+            clip.keyframes.append(key)
+            clip.keyframes.sort(key=lambda k: k.t)
+        if x is not None:
+            key.x = round(_clamp(float(x), 0.0, 1.0), 4)
+        if y is not None:
+            key.y = round(_clamp(float(y), 0.0, 1.0), 4)
+        if zoom is not None:
+            key.zoom = round(_clamp(float(zoom), 1.0, 4.0), 3)
+        if rotate is not None:
+            key.rotate = round(_clamp(float(rotate), -180.0, 180.0), 2)
+        return key
+
+    def fit_to_beats(self, beats, every: int = 1) -> int:
+        """Подогнать концы клипов к ударам музыки (каждый ``every``-й удар). Возвращает, сколько клипов изменено."""
+        grid = sorted(float(b) for b in beats)[::max(1, int(every))]
+        changed = 0
+        for i, clip in enumerate(self.clips):
+            start = self.clip_starts()[i]
+            end = start + clip.duration
+            limit = (clip.source_duration - clip.src_in) / (clip.speed or 1) if clip.kind == 'video' and \
+                clip.source_duration else 3600.0
+            options = [b for b in grid if b - start >= max(MIN_CLIP, 0.4) and b - start <= limit + 1e-6]
+            if not options:
+                continue
+            best = min(options, key=lambda b: abs(b - end))
+            new_out = round(clip.src_in + (best - start) * (clip.speed or 1), 3)
+            if abs(new_out - clip.src_out) > 1e-3:
+                clip.src_out = new_out
+                changed += 1
+        return changed
 
     def set_speed(self, clip_id, speed: float):
         _, clip = self.find(clip_id)
@@ -417,6 +488,11 @@ class VideoProject:
         project.music = [_build(Music, c) for c in data.get('music') or []]
         project.cues = [_build(Cue, c) for c in data.get('cues') or []]
         project.subtitle_style = _build(SubtitleStyle, data.get('subtitle_style'))
+        try:
+            project.beats = sorted(round(float(b), 3) for b in data.get('beats') or [])
+            project.tempo = float(data.get('tempo') or 0.0)
+        except (TypeError, ValueError):
+            project.beats, project.tempo = [], 0.0
         project.size  # validates the aspect
         return project
 
@@ -439,6 +515,23 @@ class VideoProject:
         paths = [c.path for c in self.clips] + [o.path for o in self.overlays] + [m.path for m in self.music]
         paths += [c.look.lut for c in self.clips if c.look.lut] + [o.look.lut for o in self.overlays if o.look.lut]
         return sorted({p for p in paths if not Path(p).is_file()})
+
+
+def clip_transform(clip: Clip, t: float):
+    """(x, y, zoom, rotate) кадра клипа в момент ``t`` от начала клипа: линейно между ключевыми кадрами."""
+    keys = sorted(clip.keyframes, key=lambda k: k.t)
+    if not keys:
+        return 0.5, 0.5, 1.0, 0.0
+    if t <= keys[0].t:
+        k = keys[0]
+        return k.x, k.y, k.zoom, k.rotate
+    for a, b in zip(keys, keys[1:]):
+        if a.t <= t <= b.t:
+            f = (t - a.t) / ((b.t - a.t) or 1e-6)
+            return (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.zoom + (b.zoom - a.zoom) * f,
+                    a.rotate + (b.rotate - a.rotate) * f)
+    k = keys[-1]
+    return k.x, k.y, k.zoom, k.rotate
 
 
 def position_at(overlay: Overlay, t: float):

@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from video_effects import piecewise  # noqa: F401  (1.5: shared with the chat video engine)
 from video_project import ProjectError, VideoProject, position_at
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -98,19 +99,6 @@ def atempo_chain(speed: float) -> list:
     return ['atempo=' + _n(p) for p in parts if abs(p - 1.0) > 1e-6] or []
 
 
-def piecewise(points, var='(t-S)') -> str:
-    """Выражение FFmpeg: линейно между точками [(время, значение), …] по переменной var."""
-    points = sorted(points)
-    if len(points) == 1:
-        return _n(points[0][1])
-    expr = _n(points[-1][1])
-    for (t0, v0), (t1, v1) in reversed(list(zip(points, points[1:]))):
-        span = (t1 - t0) or 1e-3
-        expr = f'if(lt({var},{_n(t1)}),{_n(v0)}+({_n(v1 - v0)})*({var}-{_n(t0)})/{_n(span)},{expr})'
-    t0, v0 = points[0]
-    return f'if(lt({var},{_n(t0)}),{_n(v0)},{expr})'
-
-
 def _ass_colour(color: str) -> str:
     h = _hex(color)
     return '&H00' + h[4:6] + h[2:4] + h[0:2]
@@ -185,7 +173,45 @@ def wrap_lines(text: str, size: int, width: int, max_share: float = 0.9):
     return [l for l in lines if l] or [''], size
 
 
-def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=None, nvenc=False):
+def _clip_motion(clip, W, H, fps):
+    """(выражения сдвига X и Y кадрирования, фильтр масштаба, фильтр поворота) по ключевым кадрам и эффектам."""
+    import video_effects as fx
+    keys = sorted(clip.keyframes, key=lambda k: k.t)
+    xs = [(k.t, k.x) for k in keys] or [(0.0, 0.5)]
+    ys = [(k.t, k.y) for k in keys] or [(0.0, 0.5)]
+    zooms = [(k.t, k.zoom) for k in keys]
+    zoom = None
+    effect = fx.zoom_effect(clip.effects, clip.duration)
+    var = f'(in/{fps})'
+    if any(abs(z - 1.0) > 1e-3 for _t, z in zooms) or effect:
+        base = piecewise(zooms, var) if zooms else '1'
+        if effect:
+            z0, z1 = effect
+            base = f'({base})*({_n(z0)}+({_n(z1 - z0)})*min(1,{var}/{_n(max(clip.duration, 0.1))}))'
+        zoom = (f"zoompan=z='{base}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}")
+    rotate = None
+    if any(abs(k.rotate) > 1e-3 for k in keys):
+        angle = piecewise([(k.t, k.rotate) for k in keys], 't')
+        rotate = f"rotate=a='({angle})*PI/180':fillcolor=black"
+    return piecewise(xs, 't'), piecewise(ys, 't'), zoom, rotate
+
+
+def _sticker_input(path, duration, fps):
+    """Аргументы входа для наклейки: анимированный GIF или PNG крутится по кругу, обычная картинка стоит."""
+    suffix = Path(path).suffix.lower()
+    if suffix == '.gif':
+        return ['-ignore_loop', '0', '-t', _n(duration + 0.1), '-i', path]
+    if suffix == '.png':
+        try:
+            head = Path(path).read_bytes()[:4096]
+        except OSError:
+            head = b''
+        if b'acTL' in head:
+            return ['-f', 'apng', '-ignore_loop', '0', '-t', _n(duration + 0.1), '-i', path]
+    return ['-loop', '1', '-framerate', str(fps), '-t', _n(duration + 0.1), '-i', path]
+
+
+def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=None, nvenc=False, stab=None):
     """Аргументы FFmpeg для сборки; файлы-помощники кладутся в ``work_dir``."""
     if not project.clips:
         raise ProjectError('Добавьте на основную дорожку хотя бы один клип')
@@ -219,6 +245,8 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
         return lut_names[path]
 
     # ---- основная дорожка
+    import video_effects as fx
+    stab = stab or {}
     durations = []
     for i, clip in enumerate(project.clips):
         d = clip.duration
@@ -229,18 +257,27 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
         else:
             k = add_input(['-ss', _n(clip.src_in), '-t', _n(clip.src_out - clip.src_in), '-i', clip.path])
             speed = f'setpts=(PTS-STARTPTS)/{_n(clip.speed)},'
+        # 1.5: стабилизация — первым делом, по исходным кадрам (как их видел первый проход vidstab)
+        steady = ''
+        if clip.kind == 'video' and clip.stabilize and clip.id in stab:
+            steady = fx.stabilize_filter(clip.stabilize, stab[clip.id]) + ','
+        pan_x, pan_y, zoom, rotate = _clip_motion(clip, W, H, fps)
         if clip.fit == 'contain':
             fit = (f'scale=w={W}:h={H}:force_original_aspect_ratio=decrease,'
                    f'pad=w={W}:h={H}:x=(ow-iw)/2:y=(oh-ih)/2:color=black')
         else:
-            fit = f'scale=w={W}:h={H}:force_original_aspect_ratio=increase,crop=w={W}:h={H}'
-        chain = [f'{speed}{fit}', 'setsar=1', f'fps={fps}', f'trim=duration={_n(d)}', 'setpts=PTS-STARTPTS',
-                 'format=yuv420p'] + look_filters(clip.look) + ['settb=AVTB']
+            # Сдвиг кадрирования по ключевым кадрам (автокадрирование следует за объектом).
+            fit = (f"scale=w={W}:h={H}:force_original_aspect_ratio=increase,"
+                   f"crop=w={W}:h={H}:x='(iw-ow)*({pan_x})':y='(ih-oh)*({pan_y})'")
+        motion = [m for m in (zoom, rotate) if m]
+        chain = ([f'{steady}{speed}{fit}', 'setsar=1', f'fps={fps}', f'trim=duration={_n(d)}', 'setpts=PTS-STARTPTS']
+                 + motion + (['setsar=1'] if zoom else []) + fx.effect_filters(clip.effects, W, H, d)
+                 + ['format=yuv420p'] + look_filters(clip.look) + ['settb=AVTB'])
         graph.append(f'[{k}:v]' + ','.join(chain) + f'[cc{i}]')
         _with_lut(f'cc{i}', f'cv{i}', clip.look, lut_for(clip.look.lut), graph)
         if clip.kind == 'video' and clip.has_audio and not clip.mute and clip.volume > 0:
             chain = ['asetpts=PTS-STARTPTS'] + atempo_chain(clip.speed) + [
-                f'volume={_n(clip.volume)}', 'aresample=48000',
+                f'volume={_n(clip.volume)}', 'aresample=48000'] + fx.voice_filters(clip.voice) + [
                 'aformat=sample_fmts=fltp:channel_layouts=stereo', 'apad', f'atrim=0:{_n(d)}']
             graph.append(f'[{k}:a]' + ','.join(chain) + f'[ca{i}]')
         else:
@@ -267,8 +304,8 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
     # ---- наложения
     extra_audio = []
     for j, ov in enumerate(project.overlays):
-        if ov.kind == 'image':
-            k = add_input(['-loop', '1', '-framerate', str(fps), '-t', _n(ov.duration + 0.1), '-i', ov.path])
+        if ov.kind == 'image' or Path(ov.path).suffix.lower() == '.gif':
+            k = add_input(_sticker_input(ov.path, ov.duration, fps))
         else:
             k = add_input(['-ss', _n(ov.src_in), '-t', _n(ov.duration), '-i', ov.path])
         frames = sorted(ov.keyframes, key=lambda f: f.t)
@@ -278,8 +315,9 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
         ss = [(t, (f.scale if f else ov.scale)) for t, f in points]
         var = f'(t-{_n(ov.start)})'
         width = f'trunc(max(2,{W}*({piecewise(ss, var)}))/2)*2'
-        chain = [f'setpts=PTS-STARTPTS+{_n(ov.start)}/TB'] + look_filters(ov.look) + ['format=rgba',
-                 f"scale=w='{width}':h=-2:eval=frame"]
+        chain = [f'setpts=PTS-STARTPTS+{_n(ov.start)}/TB'] + look_filters(ov.look) + ['format=rgba'] + \
+            (fx.chroma_filters(ov.chroma, ov.chroma_similarity, ov.chroma_blend) if ov.chroma else []) + \
+            [f"scale=w='{width}':h=-2:eval=frame"]
         if ov.opacity < 0.999:
             chain.append(f'colorchannelmixer=aa={_n(max(0.0, ov.opacity))}')
         if ov.fade > 0:
@@ -293,7 +331,7 @@ def prepare(project: VideoProject, output, work_dir, *, preview=False, frame_at=
                      f':eval=frame:eof_action=pass[ovb{j}]')
         cur_v = f'ovb{j}'
         # A silent clip has no [k:a]: asking for it failed the whole export (review 28.12.2026).
-        if ov.kind == 'video' and ov.volume > 0 and _overlay_has_audio(ov):
+        if ov.kind == 'video' and Path(ov.path).suffix.lower() != '.gif' and ov.volume > 0 and _overlay_has_audio(ov):
             ms = int(ov.start * 1000)
             graph.append(f'[{k}:a]asetpts=PTS-STARTPTS,volume={_n(ov.volume)},adelay={ms}|{ms},aresample=48000,'
                          f'aformat=sample_fmts=fltp:channel_layouts=stereo[ova{j}]')
@@ -436,6 +474,28 @@ def _overlay_has_audio(ov) -> bool:
     return ov.has_audio
 
 
+def stabilize_prepass(project: VideoProject, work, *, cancel=None, run=subprocess.run) -> dict:
+    """Первый проход стабилизации: файл движений для каждого клипа (vidstab); без vidstab — deshake.
+
+    Возвращает {id клипа: имя файла движений или None (тогда однопроходный deshake)}."""
+    import video_effects as fx
+    out = {}
+    clips = [c for c in project.clips if c.kind == 'video' and c.stabilize]
+    if not clips:
+        return out
+    if not fx.has_filter('vidstabdetect'):
+        return {c.id: None for c in clips}
+    for i, clip in enumerate(clips):
+        if cancel and cancel():
+            raise RenderError('Сборка остановлена')
+        name = f'stab{i}.trf'
+        proc = run(fx.stabilize_detect_args(clip.path, clip.src_in, clip.src_out, name), cwd=str(work),
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3600,
+                   creationflags=_NO_WINDOW)
+        out[clip.id] = name if proc.returncode == 0 and (Path(work) / name).is_file() else None
+    return out
+
+
 def render(project: VideoProject, output, *, preview=False, progress=None, cancel=None, nvenc=None,
            popen=subprocess.Popen, keep_work=False) -> Path:
     """Собрать ролик. ``progress(доля)``; ``cancel()`` → True останавливает сборку."""
@@ -452,10 +512,11 @@ def render(project: VideoProject, output, *, preview=False, progress=None, cance
     work = Path(tempfile.mkdtemp(prefix='aismm_render_'))
     try:
         target = work / ('out' + output.suffix)
-        code, log = _run(prepare(project, target, work, preview=preview, nvenc=nvenc), work,
+        stab = stabilize_prepass(project, work, cancel=cancel)
+        code, log = _run(prepare(project, target, work, preview=preview, nvenc=nvenc, stab=stab), work,
                          total=project.duration(), progress=progress, cancel=cancel, popen=popen)
         if code and nvenc:
-            code, log = _run(prepare(project, target, work, preview=preview, nvenc=False), work,
+            code, log = _run(prepare(project, target, work, preview=preview, nvenc=False, stab=stab), work,
                              total=project.duration(), progress=progress, cancel=cancel, popen=popen)
         if code or not target.is_file() or target.stat().st_size == 0:
             raise RenderError('FFmpeg не смог собрать ролик: ' + log[-1500:])

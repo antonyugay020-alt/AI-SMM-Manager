@@ -19,9 +19,28 @@ import math
 import re
 from dataclasses import asdict, dataclass, field
 
-PHOTO_TOOLS = ('photo_color', 'photo_remove', 'photo_generative')
+PHOTO_TOOLS = ('photo_color', 'photo_remove', 'photo_generative', 'photo_preset', 'photo_local', 'photo_hsl')
 VIDEO_TOOLS = ('video_trim', 'video_crop', 'video_color', 'video_speed', 'video_subtitles', 'video_join',
-               'video_generative', 'video_upscale')
+               'video_generative', 'video_upscale', 'video_effect', 'video_voice', 'video_stabilize', 'video_reframe')
+# 1.5: инструменты редакторов, бесплатно и на ПК. Ключи совпадают с video_effects.EFFECTS / VOICES и
+# photo_grading.HSL_RANGES (проверяет тест); здесь без импорта, модуль остаётся без NumPy.
+EFFECTS = ('bw', 'sepia', 'vintage', 'cinema', 'blur', 'sharpen', 'vignette', 'grain', 'glitch', 'mirror',
+           'zoom_in', 'zoom_out', 'shake', 'flash_in', 'fade_in', 'fade_out')
+EFFECT_NAMES = {'bw': 'чёрно-белое', 'sepia': 'сепия', 'vintage': 'винтаж', 'cinema': 'кино-полосы',
+                'blur': 'размытие', 'sharpen': 'резкость', 'vignette': 'виньетка', 'grain': 'зерно',
+                'glitch': 'глитч', 'mirror': 'зеркально', 'zoom_in': 'плавный наезд', 'zoom_out': 'плавный отъезд',
+                'shake': 'тряска камеры', 'flash_in': 'вспышка в начале', 'fade_in': 'из чёрного',
+                'fade_out': 'в чёрное в конце'}
+VOICES = ('normalize', 'denoise', 'low', 'high', 'robot', 'echo', 'radio')
+VOICE_NAMES = {'normalize': 'выровнять громкость', 'denoise': 'убрать шум', 'low': 'низкий голос',
+               'high': 'высокий голос', 'robot': 'робот', 'echo': 'эхо', 'radio': 'телефон / рация'}
+AREAS = ('sky', 'person')
+AREA_NAMES = {'sky': 'небо', 'person': 'человек'}
+COLOR_RANGES = ('red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta')
+COLOR_RANGE_NAMES = {'red': 'красные', 'orange': 'оранжевые', 'yellow': 'жёлтые', 'green': 'зелёные',
+                     'aqua': 'бирюзовые', 'blue': 'синие', 'purple': 'фиолетовые', 'magenta': 'пурпурные'}
+PRESETS = ('Тёплый вечер', 'Холодное утро', 'Яркая еда', 'Чистый продукт', 'Плёнка', 'Матовый', 'Пастель',
+           'Тил и оранж', 'Драма', 'Винтаж', 'Ч/б контраст', 'Ч/б мягкий')
 # Version 1.1 (decision Q32): paid steps on Kie.ai; the owner confirms the price first.
 CLOUD_VIDEO_TOOLS = ('video_generative', 'video_upscale')
 TOOLS = PHOTO_TOOLS + VIDEO_TOOLS
@@ -31,7 +50,8 @@ RESOLUTIONS = ('1080p', '2k', '4k')
 MAX_STEPS = 8
 
 STEP_FIELDS = ('tool', 'target', 'prompt', 'brightness', 'contrast', 'saturation', 'warmth',
-               'use_reference', 'start', 'end', 'aspect', 'speed', 'resolution')
+               'use_reference', 'start', 'end', 'aspect', 'speed', 'resolution',
+               'preset', 'area', 'color_range', 'hue', 'effect', 'amount', 'voice')
 
 
 @dataclass
@@ -49,6 +69,13 @@ class MediaStep:
     aspect: str = ''
     speed: float | None = None
     resolution: str = ''
+    preset: str = ''        # photo_preset: название пресета
+    area: str = ''          # photo_local: sky | person
+    color_range: str = ''   # photo_hsl: какие цвета (red … magenta)
+    hue: int = 0            # photo_hsl: сдвиг оттенка −30…30
+    effect: str = ''        # video_effect: ключ эффекта
+    amount: int = 0         # video_effect / photo_preset: сила 0…100 (0 — по умолчанию); video_stabilize: 5…40
+    voice: str = ''         # video_voice: ключ голосового эффекта
 
     @property
     def kind(self) -> str:
@@ -87,7 +114,20 @@ def step_schema() -> dict:
         'aspect': {'type': 'string', 'enum': [''] + list(ASPECTS)},
         'speed': {'type': ['number', 'null'], 'minimum': 0.25, 'maximum': 4},
         'resolution': {'type': 'string', 'enum': [''] + list(RESOLUTIONS),
-                       'description': 'video_upscale: итоговое разрешение, обычно 1080p.'}}}
+                       'description': 'video_upscale: итоговое разрешение, обычно 1080p.'},
+        'preset': {'type': 'string', 'description': 'photo_preset: один из пресетов: ' + ', '.join(PRESETS) + '.'},
+        'area': {'type': 'string', 'enum': [''] + list(AREAS),
+                 'description': 'photo_local: где правка — небо или человек; сила — brightness, contrast, '
+                                'saturation, warmth.'},
+        'color_range': {'type': 'string', 'enum': [''] + list(COLOR_RANGES),
+                        'description': 'photo_hsl: какие цвета менять; saturation, brightness (яркость цвета), hue.'},
+        'hue': {'type': 'integer', 'minimum': -30, 'maximum': 30},
+        'effect': {'type': 'string', 'enum': [''] + list(EFFECTS),
+                   'description': 'video_effect: ' + ', '.join(k + ' — ' + v for k, v in EFFECT_NAMES.items()) + '.'},
+        'amount': {'type': 'integer', 'minimum': 0, 'maximum': 100,
+                   'description': 'Сила: video_effect и photo_preset 0–100 (0 — обычная), video_stabilize 5–40.'},
+        'voice': {'type': 'string', 'enum': [''] + list(VOICES),
+                  'description': 'video_voice: ' + ', '.join(k + ' — ' + v for k, v in VOICE_NAMES.items()) + '.'}}}
 
 
 def steps_schema() -> dict:
@@ -103,6 +143,11 @@ PROMPT_RULE = ('Для image_edit и video_edit заполни media_steps: ка
                'предмет в видео, сменить стиль видео — video_generative (prompt — что сделать; start и end — '
                'только явно названный отрезок, например «с 5-й по 12-ю секунду»; это не обрезка video_trim). '
                'Повысить разрешение или качество видео — video_upscale (resolution 1080p, 2k или 4k). '
+               'Бесплатно на ПК (не Kie): пресет фото — photo_preset; правка только неба или человека — '
+               'photo_local с area; отдельные цвета («синие насыщеннее») — photo_hsl; эффект видео (ч/б, винтаж, '
+               'наезд, тряска, виньетка и т. п.) — video_effect, по шагу на эффект; голос (низкий, робот, эхо, '
+               'убрать шум) — video_voice; убрать дрожание камеры — video_stabilize; вести вертикальный кадр за '
+               'человеком или объектом — video_reframe (aspect 9:16). '
                'Для остальных действий media_steps — пустой список.')
 
 
@@ -123,7 +168,7 @@ def validate_step(raw) -> MediaStep:
     if extra:
         raise ValueError('Лишние поля в шаге обработки: ' + ', '.join(sorted(extra)))
     step = MediaStep(tool=raw['tool'])
-    for name in ('target', 'prompt', 'aspect', 'resolution'):
+    for name in ('target', 'prompt', 'aspect', 'resolution', 'preset', 'area', 'color_range', 'effect', 'voice'):
         if name in raw:
             if not isinstance(raw[name], str):
                 raise ValueError('Поле ' + name + ' должно быть текстом')
@@ -133,6 +178,12 @@ def validate_step(raw) -> MediaStep:
             value = raw[name]
             if type(value) is not int or not -100 <= value <= 100:
                 raise ValueError('Ползунок ' + name + ' должен быть целым от -100 до 100')
+            setattr(step, name, value)
+    for name, low, high in (('hue', -30, 30), ('amount', 0, 100)):
+        if name in raw:
+            value = raw[name]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f'Поле {name} должно быть целым от {low} до {high}')
             setattr(step, name, value)
     if 'use_reference' in raw:
         if type(raw['use_reference']) is not bool:
@@ -176,6 +227,29 @@ def validate_step(raw) -> MediaStep:
         raise ValueError('Не указана скорость видео')
     if tool == 'video_join' and not step.target:
         raise ValueError('Не указано, что склеить')
+    if tool == 'photo_preset':
+        name = next((p for p in PRESETS if p.casefold() == step.preset.casefold().lstrip('★ ')), None)
+        if not step.preset:
+            raise ValueError('Не указан пресет')
+        step.preset = name or step.preset     # свой пресет владельца ищет окно фото
+    if tool == 'photo_local':
+        if step.area not in AREAS:
+            raise ValueError('Не указано, где правка: небо или человек')
+        if not any(step.adjustments().values()):
+            raise ValueError('Локальная правка без изменений')
+    if tool == 'photo_hsl':
+        if step.color_range not in COLOR_RANGES:
+            raise ValueError('Не указано, какие цвета менять')
+        if not (step.hue or step.saturation or step.brightness):
+            raise ValueError('Правка цветов без изменений')
+    if tool == 'video_effect' and step.effect not in EFFECTS:
+        raise ValueError('Неизвестный эффект видео: ' + (step.effect or 'не указан'))
+    if tool == 'video_voice' and step.voice not in VOICES:
+        raise ValueError('Неизвестный эффект голоса: ' + (step.voice or 'не указан'))
+    if tool == 'video_stabilize':
+        step.amount = min(40, max(5, step.amount or 15))
+    if tool == 'video_reframe' and not step.aspect:
+        step.aspect = '9:16'
     return step
 
 
@@ -192,7 +266,8 @@ def validate_steps(raw, kind) -> list:
     wrong = [s.tool for s in steps if s.tool not in allowed]
     if wrong:
         raise ValueError('Шаги не подходят к выбранному файлу: ' + ', '.join(wrong))
-    for single in ('video_trim', 'video_crop', 'video_speed', 'video_upscale'):
+    for single in ('video_trim', 'video_crop', 'video_speed', 'video_upscale', 'video_voice', 'video_stabilize',
+                   'video_reframe', 'photo_preset'):
         if [s.tool for s in steps].count(single) > 1:
             raise ValueError('Шаг ' + single + ' указан дважды')
     return steps
@@ -249,6 +324,25 @@ def describe_step(step: MediaStep) -> str:
         return 'ИИ-правка видео (Kie): ' + step.prompt + where
     if tool == 'video_upscale':
         return 'Повысить разрешение до ' + (step.resolution or '1080p').upper().replace('P', 'p') + ' (Kie)'
+    if tool == 'photo_preset':
+        return 'Пресет «' + step.preset + '»' + (f' на {step.amount}%' if step.amount else '')
+    if tool in ('photo_local', 'photo_hsl'):
+        light = {'brightness': 'яркость' if tool == 'photo_local' else 'яркость цвета', 'contrast': 'контраст',
+                 'saturation': 'насыщенность', 'warmth': 'теплота'}
+        parts = [light[k] + ' ' + _signed(v) for k, v in step.adjustments().items() if v]
+        if tool == 'photo_hsl':
+            if step.hue:
+                parts.insert(0, 'оттенок ' + _signed(step.hue))
+            return 'Только ' + COLOR_RANGE_NAMES.get(step.color_range, step.color_range) + ' цвета: ' + ', '.join(parts)
+        return 'Только ' + AREA_NAMES.get(step.area, step.area) + ': ' + ', '.join(parts)
+    if tool == 'video_effect':
+        return 'Эффект: ' + EFFECT_NAMES.get(step.effect, step.effect) + (f' ({step.amount}%)' if step.amount else '')
+    if tool == 'video_voice':
+        return 'Голос: ' + VOICE_NAMES.get(step.voice, step.voice)
+    if tool == 'video_stabilize':
+        return 'Стабилизировать (сила ' + str(step.amount or 15) + ')'
+    if tool == 'video_reframe':
+        return 'Кадр ' + (step.aspect or '9:16') + ' следит за объектом'
     return tool
 
 
@@ -260,7 +354,7 @@ def describe_plan(steps) -> str:
 
 _CLAUSE = re.compile(r'\s*(?:[,;.]|\bа также\b|\bа ещё\b|\bпотом\b|\bзатем\b|\bи\s+(?=(?:сделай|сделать|убери|убрать|'
                      r'удали|удалить|сотри|добавь|добавить|замени|поменяй|обрежь|обрезать|кадрируй|ускорь|замедли|'
-                     r'наложи|добавь|склей|соедини|подгони|поставь|повысь|улучши)))\s*', re.I)
+                     r'наложи|добавь|склей|соедини|подгони|поставь|повысь|улучши|примени|стабилизируй|следи)))\s*', re.I)
 COLOR_WORDS = re.compile(r'цвет|тон(?!н)|оттен|гамм|эталон|образц|lut|лут|тепл|тёпл|холодн|ярче|светлее|темнее|'
                          r'контраст|насыщ|приглуш|сочн|баланс белого|цветокор|грейд|как на (?:фото|референс)', re.I)
 REMOVE_WORDS = re.compile(r'(?<!\w)(?:убери|убрать|удали|удалить|сотри|стереть|сотрите|скрой|скрыть)(?!\w)', re.I)
@@ -312,11 +406,82 @@ def _after_verb(clause, pattern):
     return clause[match.end():].strip(' ,.') if match else clause
 
 
+# ---- 1.5: инструменты редакторов по словам (запасной путь без модели)
+
+def _norm(text):
+    return str(text or '').casefold().replace('ё', 'е')
+
+
+BW_WORDS = re.compile(r'ч\s*/\s*б|черно-?\s*бел|монохром', re.I)
+_PRESET_ALIASES = {'Винтаж': r'винтаж|ретро', 'Плёнка': r'пленк', 'Пастель': r'пастел', 'Матовый': r'матов',
+                   'Драма': r'драмат|драма', 'Тил и оранж': r'тил и оранж|teal', 'Яркая еда': r'ярк\w* ед',
+                   'Тёплый вечер': r'теплый вечер', 'Холодное утро': r'холодное утро',
+                   'Чистый продукт': r'чист\w* продукт'}
+SKY_WORDS = re.compile(r'(?<!\w)неб[оаеу]\w*', re.I)
+PERSON_WORDS = re.compile(r'человек|(?<!\w)лиц[оаеу](?!\w)|людей|люди|фигур|модел[ьи]|кож[аиу]', re.I)
+_RANGE_WORDS = (('red', r'красн'), ('orange', r'оранж'), ('yellow', r'желт'), ('green', r'зелен'),
+                ('aqua', r'бирюз'), ('blue', r'(?<!\w)син[иеяюх]\w*|голуб'), ('purple', r'фиолет'),
+                ('magenta', r'пурпур|розов'))
+
+
+def photo_preset_of(clause):
+    s = _norm(clause)
+    for name in PRESETS:
+        if _norm(name) in s:
+            return name
+    if BW_WORDS.search(s):
+        return 'Ч/б мягкий' if 'мягк' in s else 'Ч/б контраст'
+    for name, pattern in _PRESET_ALIASES.items():
+        if re.search(pattern, s):
+            return name
+    return None
+
+
+def _local_photo_step(clause):
+    """Небо или лицо отдельно («небо темнее», «лицо светлее») или одни цвета («синие насыщеннее»)."""
+    s = _norm(clause)
+    values = keyword_adjustments(clause)
+    if re.search(r'синее|голубее', s):
+        values['saturation'] = values['saturation'] or 20
+    if not any(values.values()):
+        return None
+    area = 'sky' if SKY_WORDS.search(s) else 'person' if PERSON_WORDS.search(s) else ''
+    if area:
+        return MediaStep(tool='photo_local', area=area, **values)
+    for key, pattern in _RANGE_WORDS:
+        if re.search(pattern, s):
+            return MediaStep(tool='photo_hsl', color_range=key, saturation=values['saturation'],
+                             brightness=values['brightness'])
+    return None
+
+
+def _photo_15_steps(clause):
+    if REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I):
+        return []
+    found = []
+    preset = photo_preset_of(clause)
+    if preset:
+        found.append(MediaStep(tool='photo_preset', preset=preset))
+        # «лицо светлее и пресет плёнка»: слова пресета не должны стать правкой яркости
+        clause = re.sub(r'пресет\w*|' + re.escape(preset), ' ', clause, flags=re.I)
+    step = _local_photo_step(clause)
+    return found + ([step] if step else [])
+
+
 def fallback_photo_plan(text: str) -> MediaPlan:
     plan = MediaPlan(source='keywords')
     for clause in clauses(text):
-        if GENERATIVE_WORDS.search(clause) or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)):
-            plan.steps.append(MediaStep(tool='photo_generative', prompt=clause))
+        paid = photo_generative_part(clause)
+        local15 = [] if paid and not photo_preset_of(clause) else _photo_15_steps(clause)
+        if paid and (GENERATIVE_WORDS.search(paid) or REMOVE_WORDS.search(paid)):
+            # «добавь логотип и пресет плёнка»: логотип — в Kie, пресет — на ПК
+            plan.steps.append(MediaStep(tool='photo_generative', prompt=paid))
+            plan.steps.extend(s for s in local15 if s.tool == 'photo_preset')
+        elif local15:
+            plan.steps.extend(s for s in local15 if not (s.tool == 'photo_preset'
+                                                         and any(x.tool == 'photo_preset' for x in plan.steps)))
+        elif paid:
+            plan.steps.append(MediaStep(tool='photo_generative', prompt=paid))
         elif REMOVE_WORDS.search(clause):
             target = _after_verb(clause, REMOVE_WORDS)
             if target:
@@ -370,14 +535,103 @@ UPSCALE_WORDS = re.compile(r'1080|(?<![\w])[24]\s*k(?![\w])|(?<!\w)[24]\s*к(?!\
 _TRIM_TARGET = re.compile(r'^(?:перв|последн|начал|конец|конц|\d|' + '|'.join(_WORD_NUMBERS) + r')', re.I)
 
 
-def is_generative_video_clause(clause) -> bool:
-    """«убери коробку», «добавь логотип», «в стиле аниме»; not «убери первые 2 секунды»."""
+_EFFECT_WORDS = (('bw', r'ч\s*/\s*б|черно-?\s*бел|монохром'), ('sepia', r'сепи'),
+                 ('vintage', r'винтаж|ретро|старое кино|пленк'), ('cinema', r'кино-?\s*полос|черные полосы|киношн'),
+                 ('blur', r'размыт|размой|размыв'), ('sharpen', r'резкост'), ('vignette', r'виньет'),
+                 ('grain', r'зерн'), ('glitch', r'глитч|глюк'), ('mirror', r'зеркал|отрази'),
+                 ('zoom_in', r'наезд|приближени|(?<!\w)зум'), ('zoom_out', r'отъезд|отдалени'),
+                 ('flash_in', r'вспышк'), ('fade_in', r'из черного|появлени\w* из темнот'),
+                 ('fade_out', r'в черное|затемнени\w* в конце|затухани\w* в конце|уход\w* в темноту'))
+_STABILIZE = re.compile(r'стабилиз|дрож|(?:убер\w*|убрать|без|сгладь\w*|уменьш\w*)\s+тряск|трясет|трясется', re.I)
+_SHAKE = re.compile(r'тряск', re.I)
+_VOICE_WORDS = (('denoise', r'(?:убер\w*|убрать|без|почист\w*|удали\w*)\s+(?:\w+\s+){0,3}шум|шумоподав'),
+                ('normalize', r'выровн\w*\s+(?:звук|громк)|громкост\w* ровн'), ('robot', r'робот'),
+                ('echo', r'(?<!\w)эхо'), ('radio', r'рация|как по телефону|телефонн\w* голос'),
+                ('low', r'низк\w* голос|голос\w* ниже|басом'),
+                ('high', r'высок\w* голос|голос\w* выше|пискляв|бурундук'))
+_REFRAME = re.compile(r'(?:след\w*|вед\w*|вести)\s+(?:кадр\w*\s+)?за\s+|автокадр|кадр\w* за\s+'
+                      r'(?:лицом|человеком|объектом)', re.I)
+
+
+def video_15_steps(clause):
+    """Шаги 1.5 (эффекты, голос, стабилизация, автокадр), названные в одной части просьбы."""
+    s = _norm(clause)
+    found = []
+    if _STABILIZE.search(s):
+        found.append(MediaStep(tool='video_stabilize', amount=15))
+    elif _SHAKE.search(s):
+        found.append(MediaStep(tool='video_effect', effect='shake'))
+    for key, pattern in _EFFECT_WORDS:
+        if re.search(pattern, s):
+            found.append(MediaStep(tool='video_effect', effect=key))
+    for key, pattern in _VOICE_WORDS:
+        if re.search(pattern, s):
+            found.append(MediaStep(tool='video_voice', voice=key))
+            break
+    if _REFRAME.search(s):
+        found.append(MediaStep(tool='video_reframe', aspect='9:16'))
+    return found
+
+
+_FILLER = re.compile(r'(?<!\w)(?:в\s+стил\w*|стил\w*|эффект\w*|пресет\w*|голос\w*|звук\w*|кадр\w*|'
+                     r'сделай|сделать|примени\w*|наложи\w*|добавь\s+эффект\w*|немного|чуть|на|в|и|с|со|'
+                     r'как|у|фото|видео|ролик\w*|цвет\w*|камер\w*|в\s+начале|в\s+конце)(?!\w)', re.I)
+
+
+def _clean_prompt(rest) -> str:
+    """Убрать хвост из служебных слов: «добавь собаку в стиле» → «добавь собаку»."""
+    words = re.sub(r'\s+', ' ', rest).strip(' ,.').split(' ')
+    while words and _FILLER.fullmatch(words[-1]):
+        words.pop()
+    return ' '.join(words).strip(' ,.')
+
+
+def _strip_words(clause, patterns) -> str:
+    out = _norm(clause)
+    for pattern in patterns:
+        out = re.sub(r'[\w-]*(?:' + pattern + r')[\w-]*(?:\s+[\w-]+\s+в\s+конце)?', ' ', out, flags=re.I)
+    return out
+
+
+def _generative_rest(rest) -> bool:
+    """Остаток просьбы без бесплатных эффектов всё ещё просит нарисовать что-то (есть действие и предмет)."""
+    rest = re.sub(r'\s+', ' ', rest).strip(' ,.')
+    verb = GENERATIVE_WORDS.search(rest)
+    if verb:
+        tail = _FILLER.sub(' ', rest[verb.end():]).strip(' ,.')
+        if tail:
+            return True
+    return bool(STYLE_WORDS.search(_FILLER.sub(' ', rest).replace('стил', '')))
+
+
+def video_generative_part(clause) -> str:
+    """Платная часть просьбы о видео без бесплатных эффектов («добавь логотип и зерно» → «добавь логотип»);
+    '' — платного в ней нет."""
+    if not video_15_steps(clause):
+        return clause if _is_generative_video_plain(clause) else ''
+    patterns = [p for _k, p in _EFFECT_WORDS] + [p for _k, p in _VOICE_WORDS] + \
+        [_STABILIZE.pattern, _SHAKE.pattern, _REFRAME.pattern]
+    rest = _strip_words(clause, patterns)
+    if not _generative_rest(rest) and not (REMOVE_WORDS.search(rest) and _is_generative_video_plain(rest)):
+        return ''
+    rest = _clean_prompt(rest)
+    return rest if _is_generative_video_plain(rest) else ''
+
+
+def _is_generative_video_plain(clause) -> bool:
     if GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause):
         return not re.search(r'субтитр|склей|соедини|ускор|замедл', clause, re.I)
     if REMOVE_WORDS.search(clause):
         target = _after_verb(clause, REMOVE_WORDS)
         return bool(target) and not _TRIM_TARGET.search(target)
     return False
+
+
+def is_generative_video_clause(clause) -> bool:
+    """«убери коробку», «добавь логотип», «в стиле аниме»; not «убери первые 2 секунды».
+
+    1.5: эффекты, голос, стабилизация — на ПК; платной считается только та часть, что останется без них."""
+    return bool(video_generative_part(clause))
 
 
 def _generative_range(clause):
@@ -419,9 +673,11 @@ def _video_steps(clause):
     if UPSCALE_WORDS.search(s):
         res = '4k' if re.search(r'4\s*[kк]', s) else '2k' if re.search(r'2\s*[kк]', s) else '1080p'
         found.append(MediaStep(tool='video_upscale', resolution=res))
-    if is_generative_video_clause(clause):
+    paid = video_generative_part(clause)
+    if paid:
         # The time range belongs to the edit, it is not a trim (decision Q32).
-        found.append(_generative_from(clause))
+        found.append(_generative_from(paid))
+        found.extend(video_15_steps(clause))     # 1.5: «добавь логотип и зерно» — зерно на ПК
         return found
     trim = _trim_from(clause)
     if trim is not None:
@@ -435,6 +691,10 @@ def _video_steps(clause):
         found.append(MediaStep(tool='video_subtitles'))
     if re.search(r'склей|соедини|объедини', s):
         found.append(MediaStep(tool='video_join', target=clause))
+    extra = video_15_steps(clause)
+    if any(x.tool == 'video_reframe' for x in extra):
+        found = [x for x in found if x.tool != 'video_crop']    # кадр 9:16 уже в автокадре
+    found.extend(extra)
     times = re.search(r'в\s*' + _NUM + r'\s*раз', s)
     if re.search(r'ускор|быстрее', s):
         found.append(MediaStep(tool='video_speed', speed=min(4.0, _seconds_value(times.group(1))) if times else 2.0))
@@ -455,12 +715,23 @@ def fallback_video_plan(text: str) -> MediaPlan:
     seen = set()
     unique = []
     for step in plan.steps:  # one trim/crop/speed; later duplicates are reported, not merged
-        if step.tool in ('video_trim', 'video_crop', 'video_speed', 'video_upscale') and step.tool in seen:
+        if step.tool in ('video_trim', 'video_crop', 'video_speed', 'video_upscale', 'video_voice',
+                         'video_stabilize', 'video_reframe') and step.tool in seen:
             plan.unparsed.append(describe_step(step))
             continue
         seen.add(step.tool)
         unique.append(step)
     plan.steps = unique
+    return _merge_reframe(plan)
+
+
+def _merge_reframe(plan):
+    """«сделай вертикальным, следи за лицом»: автокадр сам обрезает кадр, отдельная обрезка не нужна."""
+    reframe = next((s for s in plan.steps if s.tool == 'video_reframe'), None)
+    crop = next((s for s in plan.steps if s.tool == 'video_crop'), None)
+    if reframe is not None and crop is not None:
+        reframe.aspect = crop.aspect or reframe.aspect
+        plan.steps.remove(crop)
     return plan
 
 
@@ -477,6 +748,7 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
         if kind == 'video':
             _correct_trim(plan, text)
             _correct_generative(plan, text)
+            _merge_reframe(plan)
             if not plan.steps:
                 return fallback_video_plan(text)
         else:
@@ -487,11 +759,23 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
     return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
 
 
+def photo_generative_part(clause) -> str:
+    """Платная часть просьбы о фото без пресетов (1.5); '' — платного нет."""
+    clause = str(clause or '')
+    if REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I):
+        return clause
+    if not photo_preset_of(clause):
+        return clause if (GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause)) else ''
+    rest = _strip_words(clause, [BW_WORDS.pattern] + list(_PRESET_ALIASES.values())
+                        + [re.escape(_norm(p)) for p in PRESETS])
+    if not _generative_rest(rest):
+        return ''
+    return _clean_prompt(rest)
+
+
 def is_generative_photo_clause(clause) -> bool:
     """Add, replace, restyle, or remove the background: only the paid Kie editor does these."""
-    clause = str(clause or '')
-    return bool(GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause)
-                or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)))
+    return bool(photo_generative_part(clause))
 
 
 def _correct_photo_generative(plan, text):

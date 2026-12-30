@@ -33,7 +33,8 @@ import photo_tools as pt
 PREVIEW_SIDE = 900
 UNDO_LIMIT = 6
 
-TABS = {'photo_color': 'color', 'photo_remove': 'remove', 'photo_generative': 'generative'}
+TABS = {'photo_color': 'color', 'photo_remove': 'remove', 'photo_generative': 'generative',
+        'photo_preset': 'grading', 'photo_hsl': 'grading', 'photo_local': 'local'}
 
 
 def classify(text: str) -> str:
@@ -222,7 +223,7 @@ class PhotoToolsDialog(QDialog):
         self._refresh_working()
         if use_reference is False:
             self.use_reference.setChecked(False)
-        index = {'color': 0, 'remove': 1, 'generative': 2, 'manual': 3}.get(tab, 0)
+        index = {'color': 0, 'remove': 1, 'generative': 2, 'manual': 3, 'grading': 4, 'local': 5}.get(tab, 0)
         self.tabs.setCurrentIndex(index)
         color = next((st for st in (plan.steps if plan else []) if st.tool == 'photo_color'), None)
         if color is not None:
@@ -232,6 +233,38 @@ class PhotoToolsDialog(QDialog):
                 slider.setValue(value)
             if self.reference_path and use_reference is not False and (use_reference or color.use_reference):
                 self.use_reference.setChecked(True)
+        self.plan_notes = self._apply_plan_15()
+
+    def _apply_plan_15(self) -> list:
+        """1.5: пресет, отдельные цвета и правки только неба или человека из плана чата. Возвращает замечания."""
+        steps = [st for st in (self.plan.steps if self.plan else [])
+                 if st.tool in ('photo_preset', 'photo_hsl', 'photo_local')]
+        notes = []
+        if not steps:
+            return notes
+        if self.manual.base is None:
+            self.manual.base = self.thumb.copy()
+        for st in steps:
+            if st.tool == 'photo_preset':
+                name = next((n for n in self.grading.presets
+                             if n.casefold().lstrip('★ ') == st.preset.casefold().lstrip('★ ')), None)
+                if name is None or not self.grading.apply_preset(name, (st.amount or 100) / 100):
+                    notes.append('пресет «' + st.preset + '» не найден')
+            elif st.tool == 'photo_hsl':
+                self.manual.m.hsl[st.color_range] = [int(st.hue), int(st.saturation), int(st.brightness)]
+                self.grading.sync()
+            else:
+                local = self.local.add(st.area, quiet=True)
+                if local is None:
+                    notes.append('небо на фото не найдено' if st.area == 'sky' else 'человек на фото не найден')
+                    continue
+                local.exposure, local.contrast = int(st.brightness), int(st.contrast)
+                local.saturation, local.warmth = int(st.saturation), int(st.warmth)
+        self.manual.after_change()
+        self._update_preview()
+        if notes:
+            self.status.setText('Не получилось: ' + '; '.join(notes) + '.')
+        return notes
 
     # ------------------------------------------------------------------ UI
     def _build(self, prompt):
@@ -278,6 +311,19 @@ class PhotoToolsDialog(QDialog):
         self.tabs.addTab(self._remove_tab(), 'Удалить объект')
         self.tabs.addTab(self._kie_tab(prompt), 'ИИ-правка (Kie)')
         self.tabs.addTab(self.manual.controls, 'Ручная правка')
+        # 1.5: кривые, отдельные цвета, пресеты; локальные правки по маске и слои
+        from photo_grading_ui import GradingPanel, LocalPanel
+        try:
+            from local_chat import data_root
+            presets_root = data_root()
+        except Exception:
+            presets_root = None
+        self.grading = GradingPanel(self.manual, presets_root)
+        self.local = LocalPanel(self.manual)
+        self.manual.grading_panel = self.grading
+        self.manual.local_panel = self.local
+        self.tabs.addTab(self.grading.widget, 'Кривые и цвета')
+        self.tabs.addTab(self.local.widget, 'Локально и слои')
         self.tabs.currentChanged.connect(self._tab_changed)
         right.addWidget(self.tabs, 1)
         self.progress = QProgressBar()
@@ -286,7 +332,7 @@ class PhotoToolsDialog(QDialog):
         buttons = QHBoxLayout()
         self.save_button = QPushButton('Сохранить версию')
         self.save_button.setObjectName('accentButton')
-        self.save_button.clicked.connect(self.save_version)
+        self.save_button.clicked.connect(lambda *_: self.save_version())
         close = QPushButton('Закрыть')
         close.clicked.connect(self.reject)
         buttons.addWidget(self.save_button)
@@ -466,17 +512,25 @@ class PhotoToolsDialog(QDialog):
         self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
 
+    def manual_view(self) -> bool:
+        """Вкладки, которые меняют ручные настройки и показывают фото на холсте."""
+        return self.tabs.currentWidget() in (self.manual.controls, self.grading.widget, self.local.widget)
+
     def _tab_changed(self, _index):
-        manual = self.tabs.currentWidget() is self.manual.controls
-        if not manual and self.manual.canvas.mode == 'brush':
+        current = self.tabs.currentWidget()
+        if current is not self.manual.controls and self.manual.canvas.mode == 'brush':
             self.manual.brush_button.setChecked(False)
-        self.stage.setCurrentIndex(1 if manual else 0)
+        self.manual.canvas.mode = 'local' if current is self.local.widget else \
+            ('brush' if self.manual.canvas.mode == 'brush' else 'crop')
+        if current is self.local.widget:
+            self.local.fill_layers(self.local.current.id if self.local.current else None)
+        self.stage.setCurrentIndex(1 if self.manual_view() else 0)
         self._update_preview()
 
     def _update_preview(self):
         try:
             coloured = self.apply_color(self.thumb, self.color_params())
-            if self.tabs.currentWidget() is self.manual.controls:
+            if self.manual_view():
                 self.manual.set_base(coloured)
                 return
             if self.manual.pending():
@@ -656,19 +710,31 @@ class PhotoToolsDialog(QDialog):
                 after()
         self._start(work, done, 'Kie обрабатывает фото… обычно до минуты')
 
-    def save_version(self):
-        """One new project result; the source photo stays as it was."""
-        final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
-        if self.manual.pending():
-            final = self.manual.apply_to(final)
-        if not self.undo and not self.color_pending() and not self.manual.pending():
-            QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.')
+    def save_version(self, quiet=False):
+        """One new project result; the source photo stays as it was.
+
+        ``quiet`` (a task chain, no owner at the screen): no message windows, the reason goes to
+        ``self.save_error``."""
+        self.save_error = ''
+
+        def fail(title, text, warn=True):
+            self.save_error = text
+            self.status.setText(text)
+            if not quiet:
+                (QMessageBox.warning if warn else QMessageBox.information)(self, title, text)
             return None
+        if not self.undo and not self.color_pending() and not self.manual.pending():
+            return fail('Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.', warn=False)
+        try:
+            final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
+            if self.manual.pending():
+                final = self.manual.apply_to(final)
+        except (ValueError, OSError) as exc:   # 1.5: маска «Человек» / «Небо» не нашлась на полном снимке
+            return fail('Сохранить версию', 'Версия не сохранена: ' + str(exc))
         try:
             path = save_project_result(self.studio, self.project_id, final)
         except Exception as exc:
-            QMessageBox.warning(self, 'Сохранить версию', 'Версия не сохранена: ' + str(exc))
-            return None
+            return fail('Сохранить версию', 'Версия не сохранена: ' + str(exc))
         self.saved.emit(path)
         self.status.setText('Сохранено: ' + Path(path).name)
         return path
@@ -693,8 +759,8 @@ class PhotoToolsDialog(QDialog):
                 finish(False, 'по описанию задачи нечего изменить в фото')
                 self._close_now()
                 return
-            path = self.save_version()
-            finish(bool(path), '' if path else 'версия не сохранилась')
+            path = self.save_version(quiet=True)
+            finish(bool(path), '' if path else (getattr(self, 'save_error', '') or 'версия не сохранилась'))
             self._close_now()
         if 'photo_generative' in tools:
             price = pt.kie_edit_price()
@@ -785,6 +851,8 @@ def route_instruction(studio, text, *, models_dir, use_reference=None, steps=Non
     if chain is not None and chain.owns(getattr(studio, 'task_dialogue_turn_id', None)):
         # 1.4: a task of «Выполнить задачи» is applied and saved here, the chain waits for it.
         studio.append_chat('AI-менеджер', 'Выполняю по плану: ' + mc.describe_plan(plan.steps))
+        if getattr(dialog, 'plan_notes', None):
+            studio.append_chat('Система', 'Не получилось: ' + '; '.join(dialog.plan_notes) + '.')
         dialog.run_unattended(chain, chain.media_started())
         return True
     lines = ['Открыл «Фото-инструменты». План по вашей просьбе:', mc.describe_plan(plan.steps)]
@@ -792,6 +860,8 @@ def route_instruction(studio, text, *, models_dir, use_reference=None, steps=Non
         lines.append('Для ИИ-правки нужен ключ Kie.ai: «AI-движки» → «Ключи API и расходы».')
     if plan.unparsed:
         lines.append('Не понял часть просьбы: «' + '», «'.join(plan.unparsed) + '». Уточните её отдельно.')
-    lines.append(TAB_HINTS[tab])
+    if getattr(dialog, 'plan_notes', None):
+        lines.append('Не получилось: ' + '; '.join(dialog.plan_notes) + '.')
+    lines.append(TAB_HINTS.get(tab, 'Проверьте предпросмотр и нажмите «Сохранить версию».'))
     studio.append_chat('AI-менеджер', '\n'.join(lines))
     return True

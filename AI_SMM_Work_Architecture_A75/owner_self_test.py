@@ -82,13 +82,16 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'chat_actions': 7 * TURN_TIMEOUT + HANG_MARGIN,
                     'month': MONTH_TIMEOUT + HANG_MARGIN,
                     'media_chain': 2 * TURN_TIMEOUT + HANG_MARGIN,
+                    'chat_editors': 2 * TURN_TIMEOUT + VIDEO_TIMEOUT + 60 + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
 # Выборочный прогон (по умолчанию): только то, что новое в этой версии, чтобы не платить повторно
 # за уже проверенное. Полный прогон — ключ --full.
-FOCUS_VERSION = '1.4.1'
-FOCUS_STEPS = ('photo_manual', 'video_editor')
-FOCUS_COST_USD = 0.0    # 1.4: подбор фото и цвет — на ПК, «Принять проект» и сканы — на ПК
+FOCUS_VERSION = '1.5'
+FOCUS_STEPS = ('photo_grading', 'video_effects', 'chat_editors')
+FOCUS_COST_USD = 0.0    # 1.5: кривые, маски, эффекты видео, ритм и чат (Gemma на ПК) — всё локально
+CHAT_PHOTO_15 = 'Сделай небо темнее и примени пресет плёнка'
+CHAT_VIDEO_15 = 'Сделай видео чёрно-белым с плавным наездом, а голос как у робота'
 MEDIA_TASK = 'Сделай фото витрины теплее и ярче'
 SCAN_TEXT = ('ПРАЙС-ЛИСТ АПТЕКИ', 'Витамин С 500 мг — 320 руб.', 'Термометр электронный — 450 руб.',
              'Доставка по району за 2 часа')
@@ -106,9 +109,12 @@ STEPS = (
     ('photo_remove', '5', 'Фото: удаление объекта (LaMa)'),
     ('photo_kie', '5', 'Фото: ИИ-правка через Kie'),
     ('photo_manual', '5', 'Фото: ручная правка (кадр 4:5, свет, надпись)'),
+    ('photo_grading', '5', 'Фото 1.5: пресет, кривая, HSL, градиент, небо, человек — полный размер'),
     ('video', '5', 'Видео из чата: 9:16, обрезка, субтитры'),
     ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
     ('video_editor', '5', 'Видеоредактор: шкала, разрез, надпись, экспорт 1080p'),
+    ('video_effects', '5', 'Видео 1.5: эффекты, голос, стабилизация, хромакей, GIF, ритм, автокадр'),
+    ('chat_editors', '5', 'Чат 1.5: «небо темнее + пресет», «ч/б + наезд + робот» — модель чата составляет шаги'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
     ('document_buttons', 'все', 'Кнопки документов: создать, сохранить правку, переименовать, в раздел, удалить'),
@@ -791,10 +797,13 @@ class Session:
         s.step('photo_remove', s.photo_remove, needs=('project',))
         s.step('photo_kie', s.photo_kie, needs=('project',))
         s.step('photo_manual', s.photo_manual, needs=('project',))
+        s.step('photo_grading', s.photo_grading, needs=('project',))
         s.step('voice', s.voice, needs=('project',))
         s.step('video', s.video, needs=('project',))
         s.step('video_kie', s.video_kie, needs=('project',))
         s.step('video_editor', s.video_editor, needs=('project',))
+        s.step('video_effects', s.video_effects, needs=('project',))
+        s.step('chat_editors', s.chat_editors, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('chat_actions', s.chat_actions, needs=('project',))
         s.step('document_buttons', s.document_buttons, needs=('project',))
@@ -1078,6 +1087,213 @@ class Session:
                                                                        for p in s.studio.result_versions]}
         require((video.get('width'), video.get('height')) == (1080, 1920), 'размер не 1080×1920')
         require(abs(duration - expected) < 0.5, f'длительность {duration:.2f} вместо {expected:.2f}')
+        return details
+
+    def photo_grading(self, shots):
+        """1.5: пресет, кривая, HSL, градиент, небо и человек на большом фото; версия — в полный размер."""
+        import numpy as np
+        from PIL import Image
+        s = self
+        before = s.results_count()
+        source = s.media['photo'].read_bytes()
+        with Image.open(s.media['photo']) as im:
+            src_size = im.size
+            src = np.asarray(im.convert('RGB'), dtype=np.float32)
+        d = s.open_photo_tools('grading')
+        g = d.grading
+        started = time.time()
+        g.apply_preset('Тёплый вечер')
+        g.balance['contrast'].setValue(20)
+        g.hsl_range.setCurrentIndex(list(__import__('photo_grading').HSL_RANGES).index('blue'))
+        g.hsl['sat'].setValue(40)
+        s.pump(5)
+        d.tabs.setCurrentIndex(5)
+        s.pump(5)
+        lp = d.local
+        lin = lp.add('linear')
+        lin.params = {'x0': 0.5, 'y0': 0.0, 'x1': 0.5, 'y1': 0.6}
+        lin.exposure = -40
+        sky = lp.add('sky')
+        person_note = 'найден'
+        try:
+            person = lp.add('person')
+            if person is None:
+                person_note = 'не найден на снимке'
+            else:
+                person.exposure = 25
+        except Exception as exc:  # нет rembg и OpenCV — записываем, шаг не валим
+            person_note = 'ошибка: ' + str(exc)[:120]
+        d.manual._schedule()
+        s.pump(10)
+        preview_seconds = round(time.time() - started, 1)
+        shots.append(s.shot('photo_grading', d))
+        started = time.time()
+        d.save_version()
+        s.pump(15)
+        save_seconds = round(time.time() - started, 1)
+        d.reject()
+        s.pump()
+        require(s.results_count() > before, 'версия 1.5 не сохранилась')
+        path = Path(s.db.execute("SELECT path FROM project_files WHERE project_id=? AND kind='result' "
+                                 "ORDER BY rowid DESC LIMIT 1", (s.state['pid'],)).fetchone()[0])
+        with Image.open(path) as im:
+            size = im.size
+            out = np.asarray(im.convert('RGB').resize(src_size), dtype=np.float32)
+        top = (out[: src.shape[0] // 5].mean() - src[: src.shape[0] // 5].mean())
+        require(size == src_size, f'версия не в полный размер: {size} вместо {src_size}')
+        require(np.abs(out - src).mean() > 3, 'правки не попали в сохранённое фото')
+        require(top < 0, 'градиент «темнее сверху» не применился')
+        require(s.media['photo'].read_bytes() == source, 'исходное фото изменилось')
+        return {'размер': f'{size[0]}×{size[1]}', 'превью, с': preview_seconds, 'сохранение, с': save_seconds,
+                'небо': 'найдено' if sky is not None else 'не найдено', 'человек': person_note,
+                'верх темнее на': round(float(-top), 1), 'файл': path.name}
+
+    def video_effects(self, shots):
+        """1.5: эффекты, движение кадра, голос, стабилизация, хромакей, GIF, ритм и автокадр — FFmpeg этого ПК."""
+        import video_effects as fx
+        from video_tools import has_nvenc
+        s = self
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            return {'_status': 'skip', '_note': 'FFmpeg не найден'}
+        media = s.run_dir / 'media'
+        wide = make_video(media, s.speech, name='эффекты.mp4')
+
+        def ff(*args):
+            subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', *args], check=True, timeout=180,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        green, gif, clicks, moving = (media / 'хромакей.mp4', media / 'наклейка.gif', media / 'ритм.wav',
+                                      media / 'движение.mp4')
+        ff('-f', 'lavfi', '-i', 'color=c=0x00ff00:s=400x400:d=3', '-vf',
+           'drawbox=x=150:y=100:w=100:h=200:color=red:t=fill', '-pix_fmt', 'yuv420p', str(green))
+        ff('-f', 'lavfi', '-i', 'testsrc2=s=120x120:d=1:r=10', str(gif))
+        ff('-f', 'lavfi', '-i', "aevalsrc='if(lt(mod(t-0.25,0.5),0.03),sin(2*PI*900*t)*0.9,0)':s=44100:d=12",
+           str(clicks))
+        ff('-f', 'lavfi', '-i', 'color=c=black:s=1280x720:d=4:r=25', '-f', 'lavfi', '-i',
+           'color=c=white:s=160x200:d=4:r=25', '-filter_complex', "[0][1]overlay=x='100+t*250':y=260",
+           '-pix_fmt', 'yuv420p', str(moving))
+        filters = {name: fx.has_filter(name) for name in ('vidstabdetect', 'colorkey', 'despill', 'zoompan',
+                                                           'rgbashift', 'afftfilt', 'vignette', 'curves')}
+        s.studio.show_section('content')
+        s.studio.media_mode.setCurrentIndex(1)
+        s.pump(10)
+        ed = s.studio.video_editor
+        ed.set_project(s.state['pid'], s.studio.core.workspace(s.state['pid']))
+        ed.project.clips.clear()
+        ed.project.overlays.clear()
+        ed.project.texts.clear()
+        ed.project.music.clear()
+        ed.add_files([str(wide), str(moving)])
+        first, second = ed.project.clips
+        first.src_out = min(first.src_out, 4.0)
+        first.effects = [['vintage', 60], ['zoom_in', 40], ['vignette', 50], ['fade_in', 100]]
+        first.voice = 'low'
+        first.stabilize = 15
+        ed.project.set_clip_keyframe(first.id, 0, x=0.0)
+        ed.project.set_clip_keyframe(first.id, first.duration, x=1.0)
+        ed.timeline.select(second)
+        started = time.time()
+        import video_effects_ui
+        video_effects_ui.auto_reframe(ed, second)
+        s.wait(lambda: ed.job is None, 5 * 60)
+        reframe_seconds = round(time.time() - started, 1)
+        reframe = [round(k.x, 2) for k in second.keyframes]
+        ov = ed.add_files([str(green)], row='overlays', at=0.5)[0]
+        ov.chroma = video_effects_ui.guess_key_color(ed, ov)
+        ed.add_files([str(gif)], row='overlays', at=0.0)
+        music = ed.add_files([str(clicks)], row='music', at=0.0)[0]
+        video_effects_ui.find_beats(ed, music)
+        s.wait(lambda: ed.job is None, 3 * 60)
+        tempo, beats = ed.project.tempo, len(ed.project.beats)
+        fitted = ed.project.fit_to_beats(ed.project.beats, 2)
+        ed.after_change()
+        s.pump(10)
+        shots.append(s.shot('video_effects'))
+        expected = ed.project.duration()
+        started = time.time()
+        job = ed.export()
+        require(job is not None, 'экспорт не запустился')
+        s.wait(lambda: ed.job is None, VIDEO_TIMEOUT)
+        seconds = round(time.time() - started, 1)
+        out = getattr(ed, 'last_export', None)
+        require(out is not None and Path(out).is_file(), 'ролик с эффектами не собран: ' + ed.message.text())
+        res = subprocess.run([shutil.which('ffprobe') or 'ffprobe', '-v', 'error', '-show_entries',
+                              'stream=codec_type,width,height:format=duration', '-of', 'json', str(out)],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        meta = json.loads(res.stdout or '{}')
+        video = next((x for x in meta.get('streams', []) if x.get('codec_type') == 'video'), {})
+        duration = float(meta.get('format', {}).get('duration') or 0)
+        details = {'секунд сборки': seconds, 'размер': f"{video.get('width')}×{video.get('height')}",
+                   'длительность': round(duration, 2), 'ожидалось': round(expected, 2),
+                   'видеокарта (NVENC)': 'есть' if has_nvenc() else 'нет, обычное кодирование',
+                   'фильтры FFmpeg': ', '.join(k + (' ✓' if v else ' ✗') for k, v in filters.items()),
+                   'стабилизация': 'vidstab' if filters['vidstabdetect'] else 'deshake (запасная)',
+                   'темп, уд/мин': tempo, 'ударов': beats, 'клипов под ритм': fitted,
+                   'автокадр (сдвиг X)': reframe[:2] + ['…'] + reframe[-2:], 'автокадр, с': reframe_seconds,
+                   'цвет хромакея': ov.chroma}
+        require((video.get('width'), video.get('height')) == (1080, 1920), 'размер не 1080×1920')
+        require(abs(duration - expected) < 0.5, f'длительность {duration:.2f} вместо {expected:.2f}')
+        require(110 < tempo < 130, f'ритм найден неверно: {tempo}')
+        require(len(reframe) > 3 and reframe[-1] > reframe[0] + 0.4, f'автокадр не следит за объектом: {reframe}')
+        return details
+
+    def chat_editors(self, shots):
+        """1.5: новые инструменты из чата — модель чата (Gemma на ПК) составляет шаги, программа выполняет."""
+        s = self
+        pid = s.state['pid']
+        if not (_ollama_models() or []):
+            return {'_status': 'skip', '_note': 'Ollama не запущена — чат на Gemma не проверить'}
+        details = {}
+        # фото
+        s.studio.show_section('content')
+        s.studio.source.show_file(str(s.media['photo']))
+        s.pump()
+        s.card_choice = 'run'
+        before = s.results_count()
+        turn = s.send(CHAT_PHOTO_15)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'photo_tools_dialog', None) is not None, 60)
+        d = getattr(s.studio, 'photo_tools_dialog', None)
+        plan = d.plan_label.text() if d is not None else ''
+        details['фото: план'] = plan
+        details['фото: ход'] = state
+        if d is not None:
+            shots.append(s.shot('chat_photo15', d))
+            d.save_version()
+            s.pump(10)
+            d.reject()
+            s.pump()
+        require(d is not None, 'окно фото не открылось по команде из чата')
+        require('Пресет' in plan, 'в плане нет пресета: ' + plan[:200])
+        require('небо' in plan, 'в плане нет правки неба: ' + plan[:200])
+        require(s.results_count() > before, 'версия фото не сохранилась')
+        # видео
+        clip = make_video(s.run_dir / 'media', s.speech, name='чат 1.5.mp4')
+        if clip is None:
+            details['_status'] = 'warn'
+            details['_note'] = 'FFmpeg не найден: видео-часть не проверена'
+            return details
+        before = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                              (pid,)).fetchone()[0]
+        s.studio.source.show_file(str(clip))
+        s.pump()
+        started = time.time()
+        turn = s.send(CHAT_VIDEO_15)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, VIDEO_TIMEOUT)
+        after = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                             (pid,)).fetchone()[0]
+        lines = [line for line in s.chat[-12:] if 'Эффект' in str(line) or 'Голос' in str(line)
+                 or 'План обработки видео' in str(line)]
+        details.update({'видео: ход': state, 'видео: план в чате': lines[-3:],
+                        'видео: секунд': round(time.time() - started, 1), 'чат': s.chat[-8:]})
+        shots.append(s.shot('chat_video15'))
+        joined = ' '.join(str(x) for x in s.chat[-12:])
+        require('Эффект: чёрно-белое' in joined, 'модель не поставила эффект ч/б')
+        require(after > before, 'видео с эффектами не собрано')
+        if 'Голос: робот' not in joined or 'наезд' not in joined:
+            details['_status'] = 'warn'
+            details['_note'] = 'модель чата поставила не все шаги (наезд или голос) — см. план в чате'
         return details
 
     def wait_job(self, dialog, timeout):

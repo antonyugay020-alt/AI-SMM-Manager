@@ -41,6 +41,8 @@ class PhotoText:
     box_color: str = '#000000'
     box_opacity: float = 0.5
     shadow: bool = True
+    opacity: float = 1.0     # 1.5: слой
+    visible: bool = True
     id: str = field(default_factory=new_id)
 
 
@@ -52,6 +54,7 @@ class Sticker:
     scale: float = 0.3       # ширина, доля ширины кадра
     opacity: float = 1.0
     angle: float = 0.0
+    visible: bool = True
     id: str = field(default_factory=new_id)
 
 
@@ -70,21 +73,71 @@ class Manual:
     grain: int = 0                   # 0..100
     texts: list = field(default_factory=list)
     stickers: list = field(default_factory=list)
+    # 1.5: баланс, кривые, отдельные цвета, локальные правки и порядок слоёв
+    warmth: int = 0
+    tint: int = 0
+    contrast: int = 0
+    vibrance: int = 0
+    mono: bool = False
+    curves: dict = field(default_factory=dict)     # канал → [(x, y), …], 0..255
+    hsl: dict = field(default_factory=dict)        # диапазон → [оттенок, насыщенность, яркость]
+    locals: list = field(default_factory=list)     # photo_grading.LocalAdjust, сверху вниз — по порядку
+    order: list = field(default_factory=list)      # id надписей и наклеек снизу вверх
 
     def is_neutral(self) -> bool:
+        import photo_grading as pg
         return not (self.rotate or self.flip_h or self.flip_v or self.straighten or self.crop or self.exposure
                     or self.highlights or self.shadows or self.sharpness or self.vignette or self.grain
-                    or self.texts or self.stickers)
+                    or self.texts or self.stickers or pg.needs_grading(self)
+                    or any(local.has_effect() for local in self.locals))
+
+    def overlays(self) -> list:
+        """Надписи и наклейки снизу вверх: по ``order``, новые — сверху (сначала наклейки, потом надписи)."""
+        items = list(self.stickers) + list(self.texts)
+        rank = {item_id: i for i, item_id in enumerate(self.order)}
+        return sorted(items, key=lambda it: (rank.get(it.id, len(rank) + items.index(it))))
+
+    def push_layer(self, item) -> None:
+        """Новая надпись или наклейка ложится поверх остальных."""
+        self.order = [it.id for it in self.overlays() if it.id != item.id] + [item.id]
+
+    def move_layer(self, item_id, step: int) -> bool:
+        """Поднять (step > 0) или опустить слой. Для надписей и наклеек — в их стопке, для правок — в списке правок."""
+        for local in self.locals:
+            if local.id == item_id:
+                i = self.locals.index(local)
+                j = max(0, min(len(self.locals) - 1, i + step))
+                if i == j:
+                    return False
+                self.locals.insert(j, self.locals.pop(i))
+                return True
+        ids = [it.id for it in self.overlays()]
+        if item_id not in ids:
+            raise ManualError('Элемент не найден')
+        i = ids.index(item_id)
+        j = max(0, min(len(ids) - 1, i + step))
+        if i == j:
+            return False
+        ids.insert(j, ids.pop(i))
+        self.order = ids
+        return True
 
     def find(self, item_id):
-        for item in list(self.texts) + list(self.stickers):
+        for item in list(self.texts) + list(self.stickers) + list(self.locals):
             if item.id == item_id:
                 return item
         raise ManualError('Элемент не найден')
 
     def remove(self, item_id):
         item = self.find(item_id)
-        (self.texts if isinstance(item, PhotoText) else self.stickers).remove(item)
+        if isinstance(item, PhotoText):
+            self.texts.remove(item)
+        elif isinstance(item, Sticker):
+            self.stickers.remove(item)
+        else:
+            self.locals.remove(item)
+        if item_id in self.order:
+            self.order.remove(item_id)
 
 
 # ------------------------------------------------------------------ геометрия
@@ -244,7 +297,14 @@ def draw_overlays(image: Image.Image, m: Manual, area, *, sticker_cache=None) ->
     W, H = x1 - x0, y1 - y0
     base = image.convert('RGBA')
     sticker_cache = {} if sticker_cache is None else sticker_cache
-    for st in m.stickers:
+    for item in m.overlays():
+        if isinstance(item, PhotoText):
+            if item.visible:
+                boxes[item.id] = _draw_text(base, item, area)
+            continue
+        st = item
+        if not st.visible:
+            continue
         try:
             if st.path not in sticker_cache:
                 with Image.open(st.path) as src:
@@ -266,45 +326,63 @@ def draw_overlays(image: Image.Image, m: Manual, area, *, sticker_cache=None) ->
         holder.paste(pic, (left, top))        # paste accepts a position partly outside the frame
         base.alpha_composite(holder)
         boxes[st.id] = (left, top, left + pic.width, top + pic.height)
-    layer = Image.new('RGBA', base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    for t in m.texts:
-        size = max(6, int(H * t.size / 100))
-        fnt = font(size, t.bold)
-        lines = wrap(draw, t.text, fnt, W * 0.9)
-        line_h = int(size * 1.3)
-        widths = [draw.textlength(line, font=fnt) for line in lines]
-        bw, bh = max(widths) + size * 0.6, line_h * len(lines) + size * 0.3
-        cx, cy = x0 + W * t.x, y0 + H * t.y
-        # The caption stays inside the frame however far it is dragged.
-        cx = min(max(cx, x0 + bw / 2), x1 - bw / 2) if bw < W else x0 + W / 2
-        cy = min(max(cy, y0 + bh / 2), y1 - bh / 2) if bh < H else y0 + H / 2
-        left, top = cx - bw / 2, cy - bh / 2
-        if t.box:
-            draw.rounded_rectangle((left, top, left + bw, top + bh), radius=size * 0.25,
-                                   fill=_rgba(t.box_color, t.box_opacity))
-        for i, (line, lw) in enumerate(zip(lines, widths)):
-            x = cx - lw / 2
-            y = top + size * 0.15 + i * line_h
-            if t.shadow and not t.box:
-                off = max(1, size // 18)
-                draw.text((x + off, y + off), line, font=fnt, fill=(0, 0, 0, 150))
-            draw.text((x, y), line, font=fnt, fill=_rgba(t.color))
-        boxes[t.id] = (int(left), int(top), int(left + bw), int(top + bh))
-    base.alpha_composite(layer)
     image.paste(base.convert('RGB'))
     return boxes
 
 
+def _draw_text(base: Image.Image, t: PhotoText, area) -> tuple:
+    x0, y0, x1, y1 = area
+    W, H = x1 - x0, y1 - y0
+    layer = Image.new('RGBA', base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    size = max(6, int(H * t.size / 100))
+    fnt = font(size, t.bold)
+    lines = wrap(draw, t.text, fnt, W * 0.9)
+    line_h = int(size * 1.3)
+    widths = [draw.textlength(line, font=fnt) for line in lines]
+    bw, bh = max(widths) + size * 0.6, line_h * len(lines) + size * 0.3
+    cx, cy = x0 + W * t.x, y0 + H * t.y
+    # The caption stays inside the frame however far it is dragged.
+    cx = min(max(cx, x0 + bw / 2), x1 - bw / 2) if bw < W else x0 + W / 2
+    cy = min(max(cy, y0 + bh / 2), y1 - bh / 2) if bh < H else y0 + H / 2
+    left, top = cx - bw / 2, cy - bh / 2
+    if t.box:
+        draw.rounded_rectangle((left, top, left + bw, top + bh), radius=size * 0.25,
+                               fill=_rgba(t.box_color, t.box_opacity))
+    for i, (line, lw) in enumerate(zip(lines, widths)):
+        x = cx - lw / 2
+        y = top + size * 0.15 + i * line_h
+        if t.shadow and not t.box:
+            off = max(1, size // 18)
+            draw.text((x + off, y + off), line, font=fnt, fill=(0, 0, 0, 150))
+        draw.text((x, y), line, font=fnt, fill=_rgba(t.color))
+    if t.opacity < 1:
+        layer.putalpha(layer.getchannel('A').point(lambda v, k=max(0.0, t.opacity): int(v * k)))
+    base.alpha_composite(layer)
+    return (int(left), int(top), int(left + bw), int(top + bh))
+
+
 # ------------------------------------------------------------------ сборка
 
-def render(image: Image.Image, m: Manual, *, apply_crop=True, sticker_cache=None):
+def grade(image: Image.Image, m: Manual, *, mask_cache=None) -> Image.Image:
+    """1.5: баланс, отдельные цвета, кривые, затем локальные правки по маскам."""
+    import photo_grading as pg
+    out = image
+    if pg.needs_grading(m):
+        arr = np.asarray(out.convert('RGB'), dtype=np.float32) / 255.0
+        out = Image.fromarray((np.clip(pg.grade_array(arr, m), 0, 1) * 255 + 0.5).astype(np.uint8))
+    if m.locals:
+        out = pg.apply_locals(out, m.locals, mask_cache, pg.geo_key(m))
+    return out
+
+
+def render(image: Image.Image, m: Manual, *, apply_crop=True, sticker_cache=None, mask_cache=None):
     """Картинка по настройкам ``m``. Возвращает (картинка, рамка кадра, рамки элементов).
 
     ``apply_crop=False`` оставляет кадр целиком (для окна: рамка рисуется поверх).
     Надписи и наклейки всегда стоят относительно кадра.
     """
-    out = light(geometry(image, m), m)
+    out = grade(light(geometry(image, m), m), m, mask_cache=mask_cache)
     area = crop_box(out.size, m.crop)
     out = out.copy()
     boxes = draw_overlays(out, m, area, sticker_cache=sticker_cache)
