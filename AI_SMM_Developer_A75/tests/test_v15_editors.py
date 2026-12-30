@@ -231,12 +231,15 @@ class Model(unittest.TestCase):
         import video_tools as vt
         pts = [(i * 0.5, (i % 7) / 7) for i in range(360)]
         self.assertLess(len(fx.simplify_path(pts)), len(pts) + 1)
+        self.assertNotIn('if(', fx.piecewise(pts, 't'))
+        flat = [(i * 0.5, 0.3 + 0.001 * (i % 2)) for i in range(200)]
+        self.assertEqual(len(fx.simplify_path(flat)), 2)
+        if not HAS_FFMPEG:
+            return
         proc = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:s=640x360:r=25',
                                '-vf', vt.reframe_filter('9:16', fx.piecewise(pts, 't')), '-f', 'null', '-'],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
-        flat = [(i * 0.5, 0.3 + 0.001 * (i % 2)) for i in range(200)]
-        self.assertEqual(len(fx.simplify_path(flat)), 2)
 
     def test_pan_for_centre(self):
         self.assertEqual(fx.pan_for_centre(0.5, 16 / 9, 16 / 9), 0.5)
