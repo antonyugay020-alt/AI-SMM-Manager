@@ -46,6 +46,12 @@ shown = []
 QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[1]))
 studio.import_asset_paths([str(photo)], into_workspace=True)
 out['no_project_notice'] = shown[:1]
+pages = {}
+for key in ('overview', 'strategy', 'library', 'content', 'publishing'):
+    studio.show_section(key); pump()
+    pages[key] = studio.section_stack.currentWidget() is studio.no_project_page
+out['no_project_pages'] = pages
+out['sidebar_materials_hidden'] = not studio.assets.isVisible()
 studio.source.show_file(str(folder / 'нет такого.jpg'))
 out['missing'] = studio.source.image.text()
 print('RESULT' + json.dumps(out, ensure_ascii=False))
@@ -71,6 +77,8 @@ class DeletedProjectLeavesNothing(unittest.TestCase):
         self.assertEqual(out['combo'], 0)
         self.assertIn('не найден', out['missing'])
         self.assertEqual(out['no_project_notice'], ['Нет проекта'])
+        self.assertTrue(all(out['no_project_pages'].values()), out['no_project_pages'])
+        self.assertTrue(out['sidebar_materials_hidden'])
 
 
 if __name__ == '__main__':

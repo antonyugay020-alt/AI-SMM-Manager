@@ -1870,10 +1870,11 @@ class Studio(QMainWindow):
         for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note',
                      'ready_header','ready_list'):
             if hasattr(self, name):
-                getattr(self, name).setVisible(key == 'content')
+                getattr(self, name).setVisible(key == 'content' and bool(self.current_project))
         if self.current_project:
             self.project_section_state[self.current_project] = key
-        if key in ('content', 'overview', 'publishing'):
+        import no_project_page
+        if key in ('content', 'overview', 'publishing') or not self.current_project:
             self.active_document_id = None
             self.document_list.blockSignals(True)
             self.document_list.clear()
@@ -1883,6 +1884,8 @@ class Studio(QMainWindow):
             self.document_title.clear()
             self.document_editor.clear()
             self._loading_document = False
+        if no_project_page.show(self, key):
+            return
         if key == 'content':
             self.section_stack.setCurrentIndex(0)
             self.heading.setText('Обработка контента · фото, видео, Reels, ролики')
@@ -1911,7 +1914,9 @@ class Studio(QMainWindow):
 
     def preview_publication_media(self, item=None):
         item = item or self.ready_media.currentItem()
-        if item is None:return
+        if item is None:
+            self.append_chat('Система','Выберите файл в списке готовых материалов.')
+            return
         from project_file_boundary import require_managed_file
         try:
             path=require_managed_file(self.core.projects.activate(self.current_project),
@@ -2165,6 +2170,9 @@ class Studio(QMainWindow):
         self.pub_plan_panel=PublicationPlanPanel(self)
         self.pub_tabs.addTab(self.pub_plan_panel,'Посты и пакет')
         self.section_stack.addWidget(self.publishing_page)
+        import no_project_page
+        self.no_project_page = no_project_page.build(self)
+        self.section_stack.addWidget(self.no_project_page)
 
     def publication_job_from_item(self,item):
         jid=item.data(Qt.UserRole)
@@ -2226,6 +2234,9 @@ class Studio(QMainWindow):
         if not self.current_project:return False
         try:
             paths=[item.data(Qt.UserRole) for item in self.ready_media.selectedItems()]
+            if not paths:
+                self.append_chat('Система','Выберите один или несколько файлов в списке готовых материалов.')
+                return False
             self.core.publication_queue.review_media(self.current_project,paths,status,timestamp=now())
         except (sqlite3.Error,OSError,ValueError,RuntimeError) as exc:
             QMessageBox.warning(self,'Проверка материала',str(exc))
@@ -2349,7 +2360,9 @@ class Studio(QMainWindow):
 
     def set_individual_publication(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         value,ok=QInputDialog.getText(self,'Индивидуальная публикация',
             'Дата и время (ГГГГ-ММ-ДД ЧЧ:ММ):',text=datetime.now().strftime('%Y-%m-%d %H:%M'))
         if not ok:return
@@ -2363,7 +2376,9 @@ class Studio(QMainWindow):
 
     def set_block_publication(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         try:
             if not self.core.publication_queue.schedule(self.current_project,jid,'По графику блока'):
                 raise ValueError('Задание публикации не найдено')
@@ -2374,7 +2389,9 @@ class Studio(QMainWindow):
 
     def remove_publication_job(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         if QMessageBox.question(self,'Удалить задание',
             'Убрать публикацию из очереди? Медиафайл останется на диске.',
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
@@ -2673,16 +2690,20 @@ class Studio(QMainWindow):
                 current_body.append(line)
         if current_title is not None:
             sections.append((current_title, ' '.join(current_body)))
+        # 1.4.1: a table inside a section was drawn as raw «| a | b | |---|» text; show its rows instead.
+        from flow_text import readable_body
+        sections = [(title, readable_body(body)) for title, body in sections]
         if not sections:
             # Without identified sections, show actual paragraphs, not fictitious stages.
             sections = [(line[:100], '') for line in lines[:12]]
         sections = sections[:24]
-        width = 610
+        # 1.4.1: boxes fit the visible area instead of a fixed 610 px that was cut off on the right.
+        width = max(360, min(900, self.diagram_view.viewport().width() - 40))
         y = 0
         for idx, (heading, body) in enumerate(sections):
             body = body[:260]
             content = heading + ('\n' + body if body else '')
-            height = 78 + min(85, (len(body) // 80) * 23)
+            height = 78 + min(140, (body.count('\n') + len(body) // 80) * 23)
             scene.addRect(0, y, width, height, QPen(QColor('#327b77'), 1.6), QBrush(QColor('#202c30')))
             item = scene.addText(content, QFont('Segoe UI', 10))
             item.setDefaultTextColor(QColor('#e8eaed'))
@@ -3155,7 +3176,8 @@ class Studio(QMainWindow):
             if path not in self.working_sources:
                 self.working_sources.append(path)
                 self.source_list.addItem(self.workspace_item(path))
-        self.source_count.setText(f'{len(self.working_sources)} файлов')
+        from media_names import files_count
+        self.source_count.setText(files_count(len(self.working_sources)))
         if hasattr(self, 'video_media_list'):
             self.refresh_video_library()
         if self.working_sources:
@@ -3187,6 +3209,11 @@ class Studio(QMainWindow):
         paths = [str(i.data(Qt.UserRole)) for i in self.video_media_list.selectedItems() if i.data(Qt.UserRole)]
         if paths:
             self.video_editor.add_files(paths)
+        elif self.video_media_list.count():
+            self.append_chat('Система', 'Выделите файлы в списке «Материалы проекта» слева от шкалы.')
+        else:
+            self.append_chat('Система', 'В проекте ещё нет видео. Перетащите файлы в «Материалы» или нажмите '
+                                        '«Импортировать исходники».')
 
     def workspace_item(self, path):
         from media_names import friendly_name
@@ -3232,11 +3259,15 @@ class Studio(QMainWindow):
 
     def remove_workspace_sources(self):
         rows = sorted((self.source_list.row(i) for i in self.source_list.selectedItems()), reverse=True)
+        if not rows:
+            self.append_chat('Система', 'Выделите файлы в «Исходниках», которые нужно убрать из рабочей области.')
+            return
         for row in rows:
             if 0 <= row < len(self.working_sources):
                 self.working_sources.pop(row)
                 self.source_list.takeItem(row)
-        self.source_count.setText(f'{len(self.working_sources)} файлов')
+        from media_names import files_count
+        self.source_count.setText(files_count(len(self.working_sources)))
         if not self.working_sources:
             self.source.show_file(None)
             self.mask_canvas.set_image(None)
@@ -4437,6 +4468,15 @@ class Studio(QMainWindow):
         if not (user or assistant):
             self.technical_log.append(
                 '<b>' + html.escape(who) + ':</b> ' + html.escape(message).replace('\n', '<br>'))
+            # 1.4.1: these lines are the program talking to the owner («Выберите фото», «✅ Готово»,
+            # «Задача ждёт вашего ответа», errors). Since 1.3 they went only to the hidden log and
+            # buttons looked dead. Show them in the chat as a small line and in the status bar.
+            from chat_notice import notice_html
+            import themes
+            self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
+            self.chat.insertHtml(notice_html(who, message, themes.palette(getattr(self, 'theme_key', None)).bubble_meta))
+            self.chat.ensureCursorVisible()
+            self.statusBar().showMessage(message.split('\n')[0][:220], 12000)
             return
         label = 'Вы' if user else 'AI-менеджер'
         try:
@@ -4498,7 +4538,20 @@ class Studio(QMainWindow):
             self.no_project_notice()
             return None
         if not self.checked_source():
-            self.append_chat('Система', 'Выберите исходную фотографию (не эталон) в разделе «Обработка контента».')
+            # 1.4.1: nothing selected yet but photos are in the sources — take the first one.
+            photos = [p for p in self.working_sources if Path(p).suffix.lower() in IMAGE_EXTENSIONS
+                      and not same_file(p, getattr(self.reference, 'path', None))]
+            if photos and not getattr(self.source, 'path', None):
+                self.source_list.setCurrentRow(self.working_sources.index(photos[0]))
+        if not self.checked_source():
+            selected = getattr(self.source, 'path', None)
+            if selected and Path(selected).suffix.lower() not in IMAGE_EXTENSIONS:
+                text = ('Выбран не фотофайл. Фото-инструменты работают с фотографиями.\n'
+                        'Для видео нажмите «🎬 Монтаж видео».')
+            else:
+                text = ('Выберите фотографию: щёлкните её в «Материалах» слева, нажмите «Импортировать исходники» '
+                        'или перетащите файл в «Исходники».')
+            QMessageBox.information(self, 'Обработка фото', text)
             return None
         from photo_panel import open_tools
         return open_tools(self, models_dir=ROOT/'models', tab=tab, prompt=prompt, use_reference=use_reference)

@@ -34,3 +34,14 @@ def friendly_name(path) -> str:
     except OSError:
         return kind_label(p)
     return f'{kind_label(p)} · {stamp}'
+
+
+def files_count(n: int) -> str:
+    """«1 файл», «2 файла», «5 файлов» (1.4.1: the sources header said «1 файлов»)."""
+    if n % 10 == 1 and n % 100 != 11:
+        word = 'файл'
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = 'файла'
+    else:
+        word = 'файлов'
+    return f'{n} {word}'
