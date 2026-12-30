@@ -372,7 +372,7 @@ def grade(image: Image.Image, m: Manual, *, mask_cache=None) -> Image.Image:
         arr = np.asarray(out.convert('RGB'), dtype=np.float32) / 255.0
         out = Image.fromarray((np.clip(pg.grade_array(arr, m), 0, 1) * 255 + 0.5).astype(np.uint8))
     if m.locals:
-        out = pg.apply_locals(out, m.locals, mask_cache)
+        out = pg.apply_locals(out, m.locals, mask_cache, pg.geo_key(m))
     return out
 
 

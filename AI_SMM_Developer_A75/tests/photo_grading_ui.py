@@ -483,13 +483,13 @@ class LocalPanel:
             local.saturation = 20
         if kind in ('sky', 'person') and self.tab.base is not None:
             try:
-                pg.local_mask(local, self.tab.base, self.tab._masks)
+                pg.local_mask(local, self.framed(), self.tab._masks, pg.geo_key(self.m))
             except pg.GradingError as exc:
                 if not quiet:   # из чата: без окна, причину скажет чат
                     QMessageBox.information(self.widget, 'Локальная правка', str(exc))
                 return None
         if kind == 'brush' and self.tab.base is not None:
-            local.mask = Image.new('L', self.tab.base.size, 0)
+            local.mask = Image.new('L', self.framed().size, 0)
         self.m.locals.append(local)
         self.current = local
         self.fill_layers(local.id)
@@ -499,6 +499,10 @@ class LocalPanel:
                 'brush': 'Закрасьте на фото, где действует правка. Правый край — сила, ползунки справа.'}.get(kind)
         self.tab.dialog.status.setText(hint or 'Маска найдена. Настройте правку ползунками.')
         return local
+
+    def framed(self):
+        """Предпросмотр после поворота и отражения — в этих координатах лежат маски и щелчки мыши."""
+        return pm.geometry(self.tab.base, self.m)
 
     def _details(self):
         while self.detail_form.rowCount():
@@ -581,7 +585,7 @@ class LocalPanel:
     def _stroke(self, x0, y0, x1, y1):
         local = self.current
         if local.mask is None and self.tab.base is not None:
-            local.mask = Image.new('L', self.tab.base.size, 0)
+            local.mask = Image.new('L', self.framed().size, 0)
         if local.mask is None:
             return
         from PIL import ImageDraw
@@ -603,7 +607,7 @@ class LocalPanel:
         _, rect = canvas.frame()
         if self.show_mask:
             try:
-                preview = pg.mask_preview(local, self.tab.base, self.tab._masks)
+                preview = pg.mask_preview(local, self.framed(), self.tab._masks, pg.geo_key(self.m))
             except pg.GradingError:
                 preview = None
             if preview is not None:

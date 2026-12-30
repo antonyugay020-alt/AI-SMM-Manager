@@ -163,8 +163,10 @@ class Timeline(unittest.TestCase):
 class Expressions(unittest.TestCase):
     def test_piecewise_and_wrap(self):
         expr = vr.piecewise([(0, 0.2), (2, 0.8)], var='T')
-        self.assertTrue(expr.startswith('if(lt(T,0),0.2,'))
-        self.assertIn('0.6', expr)
+        ops = {'lt': lambda a, b: float(a < b), 'gte': lambda a, b: float(a >= b)}
+        for t, want in ((-1, 0.2), (0, 0.2), (1, 0.5), (2, 0.8), (5, 0.8)):
+            self.assertAlmostEqual(eval(expr, {'T': t, **ops}), want, places=4)
+        self.assertNotIn('if(', expr)   # 1.5: flat sum, FFmpeg rejects deep nesting
         self.assertEqual(vr.piecewise([(1, 0.5)]), '0.5')
         lines, size = vr.wrap_lines('Доставка лекарств за час по всему району без очередей', 115, 1080)
         self.assertGreater(len(lines), 1)

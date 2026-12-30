@@ -182,8 +182,10 @@ def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
     reframe = next((s for s in done if s.tool == 'video_reframe'), None)
     if reframe is not None:
         if pan_x is None:
+            # Объект не найден: кадр всё равно нужного формата, по центру (просили вертикальный ролик).
             skipped.append(reframe)
             done.remove(reframe)
+            filters.append(crop_filter(reframe.aspect or '9:16'))
             reframe = None
         else:
             filters.append(reframe_filter(reframe.aspect or '9:16', pan_x))
@@ -384,7 +386,7 @@ def _prepare_15(base, steps, work, start, end, run, which, notify, notes) -> dic
             points = fx.reframe_points(base, start, start + length, 1.0, (width, height), run=run)
             extra['pan_x'] = fx.piecewise(points, 't')
         except (ValueError, OSError) as exc:
-            notes.append('Автокадр не выполнен: ' + str(exc))
+            notes.append('Автокадр не выполнен, кадр обрезан по центру: ' + str(exc))
     return extra
 
 

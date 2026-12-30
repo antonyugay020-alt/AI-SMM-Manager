@@ -122,13 +122,23 @@ def auto_reframe(editor, clip):
     def work(_job):
         return fx.reframe_points(clip.path, clip.src_in, clip.src_out, clip.speed, size)
 
+    clip_id = clip.id
+
     def done(points):
+        # Пока шёл поиск, отмена или правка могли заменить объект клипа: ищем его заново по id.
+        try:
+            _, live = editor.project.find(clip_id)
+        except vp.ProjectError:
+            editor.status('Клип удалён, пока шло автокадрирование: ничего не изменено.')
+            return
+
         def put():
-            clip.fit = 'cover'          # следить можно только в кадре «Заполнить»
-            clip.keyframes = [vp.ClipKey(t=t, x=x) for t, x in points]
+            live.fit = 'cover'          # следить можно только в кадре «Заполнить»
+            live.keyframes = [vp.ClipKey(t=t, x=x) for t, x in points]
         editor.apply(put)
         editor.status(f'Кадр следит за объектом: {len(points)} точек. Поправить можно ключевыми кадрами.')
-    editor.run_job(work, done, 'Автокадрирование')
+    if editor.run_job(work, done, 'Автокадрирование') is None:
+        editor.status('Сначала дождитесь окончания текущей операции.')
 
 
 # ------------------------------------------------------------------ наложение
@@ -206,7 +216,8 @@ def find_beats(editor, music):
         editor.apply(put)
         editor.status(f'Темп {tempo:g} уд/мин, ударов: {len(editor.project.beats)}.' if beats else
                       'Чёткий ритм в треке не найден.')
-    editor.run_job(work, done, 'Поиск ритма')
+    if editor.run_job(work, done, 'Поиск ритма') is None:
+        editor.status('Сначала дождитесь окончания текущей операции.')
 
 
 def fit_to_beats(editor, every):

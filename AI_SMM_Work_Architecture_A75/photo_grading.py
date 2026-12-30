@@ -323,9 +323,15 @@ def person_mask(image: Image.Image) -> np.ndarray:
     return arr
 
 
-def local_mask(local: LocalAdjust, image: Image.Image, cache=None) -> np.ndarray:
+def geo_key(m) -> tuple:
+    """Поворот и отражение кадра: маска «Небо» / «Человек» ищется заново, если они изменились."""
+    return (getattr(m, 'rotate', 0), bool(getattr(m, 'flip_h', False)), bool(getattr(m, 'flip_v', False)),
+            round(float(getattr(m, 'straighten', 0) or 0), 2))
+
+
+def local_mask(local: LocalAdjust, image: Image.Image, cache=None, geo=()) -> np.ndarray:
     size = image.size
-    key = (local.id, local.kind, size, json.dumps(local.params, sort_keys=True), local.feather)
+    key = (local.id, local.kind, size, geo, json.dumps(local.params, sort_keys=True), local.feather)
     if cache is not None and key in cache:
         base = cache[key]
     else:
@@ -342,7 +348,7 @@ def local_mask(local: LocalAdjust, image: Image.Image, cache=None) -> np.ndarray
                 base = np.asarray(soft.filter(ImageFilter.GaussianBlur(radius)), dtype=np.float32) / 255.0
         elif local.kind in ('sky', 'person'):
             # Нейросеть и поиск неба — по уменьшенной копии один раз; маска растягивается под размер.
-            akey = (local.id, local.kind, 'auto')
+            akey = (local.id, local.kind, 'auto', geo)
             if cache is not None and akey in cache:
                 auto = cache[akey]
             else:
@@ -361,10 +367,10 @@ def local_mask(local: LocalAdjust, image: Image.Image, cache=None) -> np.ndarray
     return mask * max(0.0, min(1.0, local.opacity))
 
 
-def apply_local(image: Image.Image, local: LocalAdjust, cache=None) -> Image.Image:
+def apply_local(image: Image.Image, local: LocalAdjust, cache=None, geo=()) -> Image.Image:
     if not local.has_effect():
         return image
-    mask = local_mask(local, image, cache)[..., None]
+    mask = local_mask(local, image, cache, geo)[..., None]
     arr = np.asarray(image.convert('RGB'), dtype=np.float32) / 255.0
     changed = arr
     if local.exposure:
@@ -386,16 +392,16 @@ def apply_local(image: Image.Image, local: LocalAdjust, cache=None) -> Image.Ima
     return Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8))
 
 
-def apply_locals(image: Image.Image, locals_, cache=None) -> Image.Image:
+def apply_locals(image: Image.Image, locals_, cache=None, geo=()) -> Image.Image:
     for local in locals_ or []:
-        image = apply_local(image, local, cache)
+        image = apply_local(image, local, cache, geo)
     return image
 
 
-def mask_preview(local: LocalAdjust, image: Image.Image, cache=None) -> Image.Image:
+def mask_preview(local: LocalAdjust, image: Image.Image, cache=None, geo=()) -> Image.Image:
     """Красная подсветка маски для холста (RGBA)."""
     mask = local_mask(LocalAdjust(**{**{k: getattr(local, k) for k in local.__dataclass_fields__},
-                                     'opacity': 1.0}), image, cache)
+                                     'opacity': 1.0}), image, cache, geo)
     rgba = np.zeros((image.height, image.width, 4), np.uint8)
     rgba[..., 0] = 255
     rgba[..., 1] = 60

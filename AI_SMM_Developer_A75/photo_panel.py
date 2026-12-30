@@ -256,7 +256,7 @@ class PhotoToolsDialog(QDialog):
             else:
                 local = self.local.add(st.area, quiet=True)
                 if local is None:
-                    notes.append(('небо' if st.area == 'sky' else 'человек') + ' на фото не найден(о)')
+                    notes.append('небо на фото не найдено' if st.area == 'sky' else 'человек на фото не найден')
                     continue
                 local.exposure, local.contrast = int(st.brightness), int(st.contrast)
                 local.saturation, local.warmth = int(st.saturation), int(st.warmth)
@@ -332,7 +332,7 @@ class PhotoToolsDialog(QDialog):
         buttons = QHBoxLayout()
         self.save_button = QPushButton('Сохранить версию')
         self.save_button.setObjectName('accentButton')
-        self.save_button.clicked.connect(self.save_version)
+        self.save_button.clicked.connect(lambda *_: self.save_version())
         close = QPushButton('Закрыть')
         close.clicked.connect(self.reject)
         buttons.addWidget(self.save_button)
@@ -710,19 +710,31 @@ class PhotoToolsDialog(QDialog):
                 after()
         self._start(work, done, 'Kie обрабатывает фото… обычно до минуты')
 
-    def save_version(self):
-        """One new project result; the source photo stays as it was."""
-        final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
-        if self.manual.pending():
-            final = self.manual.apply_to(final)
-        if not self.undo and not self.color_pending() and not self.manual.pending():
-            QMessageBox.information(self, 'Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.')
+    def save_version(self, quiet=False):
+        """One new project result; the source photo stays as it was.
+
+        ``quiet`` (a task chain, no owner at the screen): no message windows, the reason goes to
+        ``self.save_error``."""
+        self.save_error = ''
+
+        def fail(title, text, warn=True):
+            self.save_error = text
+            self.status.setText(text)
+            if not quiet:
+                (QMessageBox.warning if warn else QMessageBox.information)(self, title, text)
             return None
+        if not self.undo and not self.color_pending() and not self.manual.pending():
+            return fail('Сохранить версию', 'Изменений нет: настройте цвет, кадр или уберите объект.', warn=False)
+        try:
+            final = self.apply_color(self.working, self.color_params()) if self.color_pending() else self.working
+            if self.manual.pending():
+                final = self.manual.apply_to(final)
+        except (ValueError, OSError) as exc:   # 1.5: маска «Человек» / «Небо» не нашлась на полном снимке
+            return fail('Сохранить версию', 'Версия не сохранена: ' + str(exc))
         try:
             path = save_project_result(self.studio, self.project_id, final)
         except Exception as exc:
-            QMessageBox.warning(self, 'Сохранить версию', 'Версия не сохранена: ' + str(exc))
-            return None
+            return fail('Сохранить версию', 'Версия не сохранена: ' + str(exc))
         self.saved.emit(path)
         self.status.setText('Сохранено: ' + Path(path).name)
         return path
@@ -747,8 +759,8 @@ class PhotoToolsDialog(QDialog):
                 finish(False, 'по описанию задачи нечего изменить в фото')
                 self._close_now()
                 return
-            path = self.save_version()
-            finish(bool(path), '' if path else 'версия не сохранилась')
+            path = self.save_version(quiet=True)
+            finish(bool(path), '' if path else (getattr(self, 'save_error', '') or 'версия не сохранилась'))
             self._close_now()
         if 'photo_generative' in tools:
             price = pt.kie_edit_price()

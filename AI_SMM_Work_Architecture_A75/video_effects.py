@@ -327,7 +327,7 @@ def reframe_points(path, src_in, src_out, speed, target_size, *, fps=4, run=subp
     step = max(1, int(fps / 2))          # ключевой кадр каждые полсекунды
     for i in range(0, len(centres), step):
         points.append((round(i / fps / (speed or 1.0), 3), round(pan_for_centre(centres[i], w0 / h0, W / H), 3)))
-    return points
+    return simplify_path(points)
 
 
 def _pw_num(value) -> str:
@@ -335,13 +335,35 @@ def _pw_num(value) -> str:
 
 
 def piecewise(points, var='(t-S)') -> str:
-    """Выражение FFmpeg: линейно между точками [(время, значение), …] по переменной var."""
-    points = sorted(points)
+    """Выражение FFmpeg: линейно между точками [(время, значение), …] по переменной var.
+
+    Плоская сумма отрезков, без вложенных if(): FFmpeg не разбирает вложенность глубже ~95
+    (автокадр клипа длиннее минуты давал 120+ точек, и сборка падала)."""
+    points = sorted((float(t), float(v)) for t, v in points)
+    if not points:
+        return '0'
     if len(points) == 1:
         return _pw_num(points[0][1])
-    expr = _pw_num(points[-1][1])
-    for (t0, v0), (t1, v1) in reversed(list(zip(points, points[1:]))):
-        span = (t1 - t0) or 1e-3
-        expr = f'if(lt({var},{_pw_num(t1)}),{_pw_num(v0)}+({_pw_num(v1 - v0)})*({var}-{_pw_num(t0)})/{_pw_num(span)},{expr})'
-    t0, v0 = points[0]
-    return f'if(lt({var},{_pw_num(t0)}),{_pw_num(v0)},{expr})'
+    v = var
+    terms = [f'lt({v},{_pw_num(points[0][0])})*{_pw_num(points[0][1])}']
+    for (t0, v0), (t1, v1) in zip(points, points[1:]):
+        if t1 <= t0:
+            continue
+        terms.append(f'gte({v},{_pw_num(t0)})*lt({v},{_pw_num(t1)})*({_pw_num(v0)}+({_pw_num(v1 - v0)})*({v}-{_pw_num(t0)})/{_pw_num(t1 - t0)})')
+    terms.append(f'gte({v},{_pw_num(points[-1][0])})*{_pw_num(points[-1][1])}')
+    return '(' + '+'.join(terms) + ')'
+
+
+def simplify_path(points, tolerance=0.004) -> list:
+    """Убрать точки, которые лежат на прямой между соседями (с допуском): меньше ключевых кадров."""
+    pts = sorted(points)
+    if len(pts) <= 2:
+        return pts
+    keep = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        (t0, v0), (t1, v1), (t2, v2) = keep[-1], pts[i], pts[i + 1]
+        guess = v0 + (v2 - v0) * (t1 - t0) / ((t2 - t0) or 1e-6)
+        if abs(guess - v1) > tolerance:
+            keep.append(pts[i])
+    keep.append(pts[-1])
+    return keep

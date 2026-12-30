@@ -471,12 +471,17 @@ def _photo_15_steps(clause):
 def fallback_photo_plan(text: str) -> MediaPlan:
     plan = MediaPlan(source='keywords')
     for clause in clauses(text):
-        local15 = _photo_15_steps(clause)
-        if local15:
+        paid = photo_generative_part(clause)
+        local15 = [] if paid and not photo_preset_of(clause) else _photo_15_steps(clause)
+        if paid and (GENERATIVE_WORDS.search(paid) or REMOVE_WORDS.search(paid)):
+            # «добавь логотип и пресет плёнка»: логотип — в Kie, пресет — на ПК
+            plan.steps.append(MediaStep(tool='photo_generative', prompt=paid))
+            plan.steps.extend(s for s in local15 if s.tool == 'photo_preset')
+        elif local15:
             plan.steps.extend(s for s in local15 if not (s.tool == 'photo_preset'
                                                          and any(x.tool == 'photo_preset' for x in plan.steps)))
-        elif GENERATIVE_WORDS.search(clause) or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)):
-            plan.steps.append(MediaStep(tool='photo_generative', prompt=clause))
+        elif paid:
+            plan.steps.append(MediaStep(tool='photo_generative', prompt=paid))
         elif REMOVE_WORDS.search(clause):
             target = _after_verb(clause, REMOVE_WORDS)
             if target:
@@ -568,16 +573,65 @@ def video_15_steps(clause):
     return found
 
 
-def is_generative_video_clause(clause) -> bool:
-    """«убери коробку», «добавь логотип», «в стиле аниме»; not «убери первые 2 секунды»."""
-    if video_15_steps(clause):
-        return False    # 1.5: эффект, голос, стабилизация — на ПК, не платная ИИ-правка
+_FILLER = re.compile(r'(?<!\w)(?:в\s+стил\w*|стил\w*|эффект\w*|пресет\w*|голос\w*|звук\w*|кадр\w*|'
+                     r'сделай|сделать|примени\w*|наложи\w*|добавь\s+эффект\w*|немного|чуть|на|в|и|с|со|'
+                     r'как|у|фото|видео|ролик\w*|цвет\w*|камер\w*|в\s+начале|в\s+конце)(?!\w)', re.I)
+
+
+def _clean_prompt(rest) -> str:
+    """Убрать хвост из служебных слов: «добавь собаку в стиле» → «добавь собаку»."""
+    words = re.sub(r'\s+', ' ', rest).strip(' ,.').split(' ')
+    while words and _FILLER.fullmatch(words[-1]):
+        words.pop()
+    return ' '.join(words).strip(' ,.')
+
+
+def _strip_words(clause, patterns) -> str:
+    out = _norm(clause)
+    for pattern in patterns:
+        out = re.sub(r'[\w-]*(?:' + pattern + r')[\w-]*(?:\s+[\w-]+\s+в\s+конце)?', ' ', out, flags=re.I)
+    return out
+
+
+def _generative_rest(rest) -> bool:
+    """Остаток просьбы без бесплатных эффектов всё ещё просит нарисовать что-то (есть действие и предмет)."""
+    rest = re.sub(r'\s+', ' ', rest).strip(' ,.')
+    verb = GENERATIVE_WORDS.search(rest)
+    if verb:
+        tail = _FILLER.sub(' ', rest[verb.end():]).strip(' ,.')
+        if tail:
+            return True
+    return bool(STYLE_WORDS.search(_FILLER.sub(' ', rest).replace('стил', '')))
+
+
+def video_generative_part(clause) -> str:
+    """Платная часть просьбы о видео без бесплатных эффектов («добавь логотип и зерно» → «добавь логотип»);
+    '' — платного в ней нет."""
+    if not video_15_steps(clause):
+        return clause if _is_generative_video_plain(clause) else ''
+    patterns = [p for _k, p in _EFFECT_WORDS] + [p for _k, p in _VOICE_WORDS] + \
+        [_STABILIZE.pattern, _SHAKE.pattern, _REFRAME.pattern]
+    rest = _strip_words(clause, patterns)
+    if not _generative_rest(rest) and not (REMOVE_WORDS.search(rest) and _is_generative_video_plain(rest)):
+        return ''
+    rest = _clean_prompt(rest)
+    return rest if _is_generative_video_plain(rest) else ''
+
+
+def _is_generative_video_plain(clause) -> bool:
     if GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause):
         return not re.search(r'субтитр|склей|соедини|ускор|замедл', clause, re.I)
     if REMOVE_WORDS.search(clause):
         target = _after_verb(clause, REMOVE_WORDS)
         return bool(target) and not _TRIM_TARGET.search(target)
     return False
+
+
+def is_generative_video_clause(clause) -> bool:
+    """«убери коробку», «добавь логотип», «в стиле аниме»; not «убери первые 2 секунды».
+
+    1.5: эффекты, голос, стабилизация — на ПК; платной считается только та часть, что останется без них."""
+    return bool(video_generative_part(clause))
 
 
 def _generative_range(clause):
@@ -619,9 +673,11 @@ def _video_steps(clause):
     if UPSCALE_WORDS.search(s):
         res = '4k' if re.search(r'4\s*[kк]', s) else '2k' if re.search(r'2\s*[kк]', s) else '1080p'
         found.append(MediaStep(tool='video_upscale', resolution=res))
-    if is_generative_video_clause(clause):
+    paid = video_generative_part(clause)
+    if paid:
         # The time range belongs to the edit, it is not a trim (decision Q32).
-        found.append(_generative_from(clause))
+        found.append(_generative_from(paid))
+        found.extend(video_15_steps(clause))     # 1.5: «добавь логотип и зерно» — зерно на ПК
         return found
     trim = _trim_from(clause)
     if trim is not None:
@@ -703,13 +759,23 @@ def plan_for(text, kind, raw_steps=None) -> MediaPlan:
     return fallback_photo_plan(text) if kind == 'photo' else fallback_video_plan(text)
 
 
+def photo_generative_part(clause) -> str:
+    """Платная часть просьбы о фото без пресетов (1.5); '' — платного нет."""
+    clause = str(clause or '')
+    if REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I):
+        return clause
+    if not photo_preset_of(clause):
+        return clause if (GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause)) else ''
+    rest = _strip_words(clause, [BW_WORDS.pattern] + list(_PRESET_ALIASES.values())
+                        + [re.escape(_norm(p)) for p in PRESETS])
+    if not _generative_rest(rest):
+        return ''
+    return _clean_prompt(rest)
+
+
 def is_generative_photo_clause(clause) -> bool:
     """Add, replace, restyle, or remove the background: only the paid Kie editor does these."""
-    clause = str(clause or '')
-    if _photo_15_steps(clause):
-        return False    # 1.5: пресет, небо, лицо, отдельные цвета — на ПК, бесплатно
-    return bool(GENERATIVE_WORDS.search(clause) or STYLE_WORDS.search(clause)
-                or (REMOVE_WORDS.search(clause) and re.search(r'(?<!\w)фон\w*', clause, re.I)))
+    return bool(photo_generative_part(clause))
 
 
 def _correct_photo_generative(plan, text):
