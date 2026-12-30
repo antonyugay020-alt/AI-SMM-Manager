@@ -334,7 +334,7 @@ class PhotoToolsDialog(QDialog):
         form.addRow('Насыщенность:', self.saturation)
         form.addRow('Тепло / холод:', self.warmth)
         reset = QPushButton('Сбросить настройки цвета')
-        reset.clicked.connect(self.reset_color)
+        reset.clicked.connect(lambda: self.reset_color())   # 1.4.1: checked=False skipped the redraw
         form.addRow(reset)
         hint = QLabel('Изменения цвета видны сразу. Они применяются к рабочей копии при сохранении '
                       'и перед удалением объекта или ИИ-правкой.')

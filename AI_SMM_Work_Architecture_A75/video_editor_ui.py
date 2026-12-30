@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QPointF, QRectF, QRunnable, QThread, QThreadPool, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QMimeData, QObject, QPointF, QRectF, QRunnable, QSize, QThread, QThreadPool, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit,
@@ -96,7 +96,8 @@ class FrameGrabber(QObject):
         if vp.kind_of(path) == 'image':
             key = (path, 0.0)
             if key not in self.cache:
-                pix = QPixmap(str(path))
+                from media_preview_image import load_preview
+                pix = load_preview(path, QSize(1920, 1080))
                 if not pix.isNull():
                     self.cache[key] = pix
             return self.cache.get(key)
@@ -183,12 +184,16 @@ class TimelineView(QWidget):
         return QRectF(self.x_of(start), self.row_top(row) + 4, max(4.0, length * self.pps), ROW_H - 8)
 
     def hit(self, pos):
+        """1.4.1: where two clips touch, the clip under the cursor wins; the 2 px slack around a
+        clip is used only when no clip is directly under it. Before, the next clip's slack covered
+        the junction and the right edge of a clip with a neighbour could not be dragged."""
         row = self.row_of(pos.y())
-        for r, item, start, length in reversed(self.items()):
-            if r == row and self.rect_of(r, start, length).adjusted(-2, 0, 2, 0).contains(pos):
-                rect = self.rect_of(r, start, length)
-                edge = 'left' if pos.x() - rect.left() <= EDGE else ('right' if rect.right() - pos.x() <= EDGE else 'body')
-                return r, item, start, length, edge
+        for slack in (0, 2):
+            for r, item, start, length in reversed(self.items()):
+                if r == row and self.rect_of(r, start, length).adjusted(-slack, 0, slack, 0).contains(pos):
+                    rect = self.rect_of(r, start, length)
+                    edge = 'left' if pos.x() - rect.left() <= EDGE else ('right' if rect.right() - pos.x() <= EDGE else 'body')
+                    return r, item, start, length, edge
         return None
 
     def sizeHint(self):

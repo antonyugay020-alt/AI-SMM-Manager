@@ -309,7 +309,7 @@ class PublicationChannelList(QListWidget):
                 event.ignore()
         elif mime.hasUrls():
             paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
-            if self.owner.add_media_paths_to_channel(paths, self.channel):
+            if self.owner.drop_files_on_channel(paths, self.channel):
                 event.acceptProposedAction()
             else:
                 event.ignore()
@@ -1213,7 +1213,12 @@ class Preview(QWidget):
             self.image.setPixmap(QPixmap())
             self.image.setText('Нет изображения')
             return
-        pix = QPixmap(str(self.path))
+        if not Path(str(self.path)).exists():
+            self.image.setPixmap(QPixmap())
+            self.image.setText('Файл не найден: он удалён или перемещён.')
+            return
+        from media_preview_image import load_preview
+        pix = load_preview(self.path, self.image.size())
         label = ''
         if pix.isNull():
             import video_preview as vp
@@ -1497,6 +1502,15 @@ class Studio(QMainWindow):
         self.source_list.setToolTip("Ctrl/Shift — выделить несколько файлов для пакетной обработки")
         source_layout.addWidget(self.source_list)
         source_actions = QHBoxLayout()
+        # 1.4.1: processing starts next to the files, not only from the sidebar or the chat.
+        self.process_photo_button = QPushButton('🖼 Обработать фото…')
+        self.process_photo_button.setToolTip('Цвет, кадр, свет, надписи, удаление объекта, ИИ-правка')
+        self.process_photo_button.clicked.connect(lambda: self.open_photo_tools())
+        source_actions.addWidget(self.process_photo_button)
+        self.montage_button = QPushButton('🎬 Монтаж видео')
+        self.montage_button.setToolTip('Шкала, разрез, переходы, надписи, экспорт')
+        self.montage_button.clicked.connect(lambda: self.media_mode.setCurrentIndex(1))
+        source_actions.addWidget(self.montage_button)
         remove_source_btn = QPushButton('Убрать выбранные')
         remove_source_btn.clicked.connect(self.remove_workspace_sources)
         source_actions.addWidget(remove_source_btn)
@@ -1515,6 +1529,8 @@ class Studio(QMainWindow):
         self.result_list.setIconSize(QSize(84, 70))
         self.result_list.setResizeMode(QListWidget.Adjust)
         self.result_list.setMovement(QListWidget.Static)
+        # Results come from processing only; a file dropped here goes on to the workspace (sources).
+        self.result_list.setDragDropMode(QAbstractItemView.NoDragDrop)
         self.result_list.itemDoubleClicked.connect(lambda item: self.open_workspace_file('result'))
         self.result_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.result_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('result', point))
@@ -1856,10 +1872,11 @@ class Studio(QMainWindow):
         for name in ('reference_pick','photo_tools_button','materials_header','assets','import_button','materials_note',
                      'ready_header','ready_list'):
             if hasattr(self, name):
-                getattr(self, name).setVisible(key == 'content')
+                getattr(self, name).setVisible(key == 'content' and bool(self.current_project))
         if self.current_project:
             self.project_section_state[self.current_project] = key
-        if key in ('content', 'overview', 'publishing'):
+        import no_project_page
+        if key in ('content', 'overview', 'publishing') or not self.current_project:
             self.active_document_id = None
             self.document_list.blockSignals(True)
             self.document_list.clear()
@@ -1869,6 +1886,8 @@ class Studio(QMainWindow):
             self.document_title.clear()
             self.document_editor.clear()
             self._loading_document = False
+        if no_project_page.show(self, key):
+            return
         if key == 'content':
             self.section_stack.setCurrentIndex(0)
             self.heading.setText('Обработка контента · фото, видео, Reels, ролики')
@@ -1897,7 +1916,9 @@ class Studio(QMainWindow):
 
     def preview_publication_media(self, item=None):
         item = item or self.ready_media.currentItem()
-        if item is None:return
+        if item is None:
+            self.append_chat('Система','Выберите файл в списке готовых материалов.')
+            return
         from project_file_boundary import require_managed_file
         try:
             path=require_managed_file(self.core.projects.activate(self.current_project),
@@ -1914,7 +1935,8 @@ class Studio(QMainWindow):
         label=QLabel();label.setAlignment(Qt.AlignCenter)
         label.setMinimumSize(400,400)
         if path.suffix.lower() in ('.jpg','.jpeg','.png','.webp'):
-            pix=QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix=load_preview(path,QSize(800,600))
             if not pix.isNull():label.setPixmap(pix.scaled(QSize(800,600),Qt.KeepAspectRatio,Qt.SmoothTransformation))
         else:
             label.setText('Видео: '+path.name+'\nДля просмотра нажмите «Открыть файл».')
@@ -1954,6 +1976,24 @@ class Studio(QMainWindow):
         self.refresh_publications()
         return True
 
+    def drop_files_on_channel(self,paths,channel):
+        """1.4.1: a file from Explorer dropped on a channel was refused («не принадлежит папке
+        проекта»). It now goes into the ready materials first; publishing still needs approval."""
+        if not self.current_project:return False
+        root=self.core.projects.activate(self.current_project).resolve()
+        def inside(p):
+            try:Path(p).resolve().relative_to(root);return True
+            except (ValueError,OSError):return False
+        outside=[p for p in paths if not inside(p)]
+        if outside:
+            if self.import_ready_publication_files(outside):
+                QMessageBox.information(self,'Публикации',
+                    f'Файлы добавлены в готовые материалы: {len(outside)}.\n'
+                    f'Проверьте и одобрите их (правый щелчок → «✓ Одобрить»), затем перетащите в «{channel}».')
+            paths=[p for p in paths if inside(p)]
+            if not paths:return False
+        return self.add_media_paths_to_channel(paths,channel)
+
     def publication_paths_for_job_ids(self,ids):
         if not self.current_project or not isinstance(ids,list):return []
         return list(self.core.publication_queue.job_paths(self.current_project,ids))
@@ -1991,7 +2031,8 @@ class Studio(QMainWindow):
             return
         self.pub_preview_info.setText(path.name+'\n'+self.media_review_status(str(path)))
         if path.suffix.lower() in ('.jpg','.jpeg','.png','.webp'):
-            pix=QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix=load_preview(path,QSize(420,340))
             if not pix.isNull():
                 self.pub_preview.setPixmap(pix.scaled(QSize(420,340),Qt.KeepAspectRatio,Qt.SmoothTransformation));return
         self.pub_preview.setText('Видео — двойной щелчок для просмотра')
@@ -2026,8 +2067,11 @@ class Studio(QMainWindow):
         except (ValueError, OSError):
             QMessageBox.warning(self,'Файл','Файл не принадлежит текущему проекту.')
             return
-        if os.name=='nt':subprocess.Popen(['explorer','/select,',str(path)])
-        else:subprocess.Popen(['xdg-open',str(path.parent)])
+        try:
+            if os.name=='nt':subprocess.Popen(['explorer','/select,',str(path)])
+            else:subprocess.Popen(['xdg-open',str(path.parent)])
+        except OSError as exc:
+            QMessageBox.warning(self,'Открыть расположение','Не удалось открыть папку: '+str(exc))
 
     def publication_gallery_filter(self):
         wanted=self.pub_filter.currentText()
@@ -2149,6 +2193,9 @@ class Studio(QMainWindow):
         self.pub_plan_panel=PublicationPlanPanel(self)
         self.pub_tabs.addTab(self.pub_plan_panel,'Посты и пакет')
         self.section_stack.addWidget(self.publishing_page)
+        import no_project_page
+        self.no_project_page = no_project_page.build(self)
+        self.section_stack.addWidget(self.no_project_page)
 
     def publication_job_from_item(self,item):
         jid=item.data(Qt.UserRole)
@@ -2186,7 +2233,8 @@ class Studio(QMainWindow):
                 item=QListWidgetItem(friendly_name(file)+'\n'+review)
                 item.setData(Qt.UserRole,str(file))
                 if file.suffix.lower() in ('.png','.jpg','.jpeg','.webp'):
-                    pix=QPixmap(str(file))
+                    from media_preview_image import load_preview
+                    pix=load_preview(file,QSize(132,132))
                     if not pix.isNull():item.setIcon(QIcon(pix.scaled(QSize(132,132),Qt.KeepAspectRatio,Qt.SmoothTransformation)))
                 else:item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
                 self.ready_media.addItem(item)
@@ -2209,6 +2257,9 @@ class Studio(QMainWindow):
         if not self.current_project:return False
         try:
             paths=[item.data(Qt.UserRole) for item in self.ready_media.selectedItems()]
+            if not paths:
+                self.append_chat('Система','Выберите один или несколько файлов в списке готовых материалов.')
+                return False
             self.core.publication_queue.review_media(self.current_project,paths,status,timestamp=now())
         except (sqlite3.Error,OSError,ValueError,RuntimeError) as exc:
             QMessageBox.warning(self,'Проверка материала',str(exc))
@@ -2332,7 +2383,9 @@ class Studio(QMainWindow):
 
     def set_individual_publication(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         value,ok=QInputDialog.getText(self,'Индивидуальная публикация',
             'Дата и время (ГГГГ-ММ-ДД ЧЧ:ММ):',text=datetime.now().strftime('%Y-%m-%d %H:%M'))
         if not ok:return
@@ -2346,7 +2399,9 @@ class Studio(QMainWindow):
 
     def set_block_publication(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         try:
             if not self.core.publication_queue.schedule(self.current_project,jid,'По графику блока'):
                 raise ValueError('Задание публикации не найдено')
@@ -2357,7 +2412,9 @@ class Studio(QMainWindow):
 
     def remove_publication_job(self):
         jid=self.selected_publication_id()
-        if not jid or not self.current_project:return
+        if not jid or not self.current_project:
+            self.append_chat('Система','Выберите публикацию в таблице очереди.')
+            return
         if QMessageBox.question(self,'Удалить задание',
             'Убрать публикацию из очереди? Медиафайл останется на диске.',
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
@@ -2656,16 +2713,20 @@ class Studio(QMainWindow):
                 current_body.append(line)
         if current_title is not None:
             sections.append((current_title, ' '.join(current_body)))
+        # 1.4.1: a table inside a section was drawn as raw «| a | b | |---|» text; show its rows instead.
+        from flow_text import readable_body
+        sections = [(title, readable_body(body)) for title, body in sections]
         if not sections:
             # Without identified sections, show actual paragraphs, not fictitious stages.
             sections = [(line[:100], '') for line in lines[:12]]
         sections = sections[:24]
-        width = 610
+        # 1.4.1: boxes fit the visible area instead of a fixed 610 px that was cut off on the right.
+        width = max(360, min(900, self.diagram_view.viewport().width() - 40))
         y = 0
         for idx, (heading, body) in enumerate(sections):
             body = body[:260]
             content = heading + ('\n' + body if body else '')
-            height = 78 + min(85, (len(body) // 80) * 23)
+            height = 78 + min(140, (body.count('\n') + len(body) // 80) * 23)
             scene.addRect(0, y, width, height, QPen(QColor('#327b77'), 1.6), QBrush(QColor('#202c30')))
             item = scene.addText(content, QFont('Segoe UI', 10))
             item.setDefaultTextColor(QColor('#e8eaed'))
@@ -2977,6 +3038,17 @@ class Studio(QMainWindow):
             self.current_project = None
             self.select_project(-1)
 
+    def refresh_after_delete(self, select_id):
+        """1.4.1: a deletion asked for in the chat runs inside that dialogue turn, which is no
+        competing operation. Without this the view of a deleted project stayed on screen
+        (owner screenshot: its files in «Материалы» and «Исходники» after «удали проект»)."""
+        applying = getattr(self, '_dialogue_applying', False)
+        self._dialogue_applying = False
+        try:
+            self.refresh_projects(select_id)
+        finally:
+            self._dialogue_applying = applying
+
     def add_project(self):
         from project_operation_guard import project_operation_busy
         if project_operation_busy(self):
@@ -3127,7 +3199,8 @@ class Studio(QMainWindow):
             if path not in self.working_sources:
                 self.working_sources.append(path)
                 self.source_list.addItem(self.workspace_item(path))
-        self.source_count.setText(f'{len(self.working_sources)} файлов')
+        from media_names import files_count
+        self.source_count.setText(files_count(len(self.working_sources)))
         if hasattr(self, 'video_media_list'):
             self.refresh_video_library()
         if self.working_sources:
@@ -3159,12 +3232,18 @@ class Studio(QMainWindow):
         paths = [str(i.data(Qt.UserRole)) for i in self.video_media_list.selectedItems() if i.data(Qt.UserRole)]
         if paths:
             self.video_editor.add_files(paths)
+        elif self.video_media_list.count():
+            self.append_chat('Система', 'Выделите файлы в списке «Материалы проекта» слева от шкалы.')
+        else:
+            self.append_chat('Система', 'В проекте ещё нет видео. Перетащите файлы в «Материалы» или нажмите '
+                                        '«Импортировать исходники».')
 
     def workspace_item(self, path):
         from media_names import friendly_name
         item = QListWidgetItem(friendly_name(path))
         if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
-            pix = QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix = load_preview(path, QSize(84, 70))
             if not pix.isNull():
                 item.setIcon(QIcon(pix.scaled(84, 70, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
         item.setToolTip(str(path) + "\nДвойной щелчок — большой просмотр")
@@ -3203,11 +3282,15 @@ class Studio(QMainWindow):
 
     def remove_workspace_sources(self):
         rows = sorted((self.source_list.row(i) for i in self.source_list.selectedItems()), reverse=True)
+        if not rows:
+            self.append_chat('Система', 'Выделите файлы в «Исходниках», которые нужно убрать из рабочей области.')
+            return
         for row in rows:
             if 0 <= row < len(self.working_sources):
                 self.working_sources.pop(row)
                 self.source_list.takeItem(row)
-        self.source_count.setText(f'{len(self.working_sources)} файлов')
+        from media_names import files_count
+        self.source_count.setText(files_count(len(self.working_sources)))
         if not self.working_sources:
             self.source.show_file(None)
             self.mask_canvas.set_image(None)
@@ -3265,10 +3348,17 @@ class Studio(QMainWindow):
         if not paths: return
         self.import_reference_path(paths[0])
 
+    def no_project_notice(self):
+        """1.4.1: without a project nothing can be imported or processed; say so in a window,
+        not only in the chat (owner screenshot: dropped files silently did nothing)."""
+        QMessageBox.information(self, 'Нет проекта',
+            'Файлы и результаты хранятся в проекте, а проекта сейчас нет.\n\n'
+            'Создайте проект кнопкой «+» слева вверху или выберите его в списке «Проект».')
+
     def import_asset_paths(self, paths, select_new=False, into_workspace=False):
         """UI selects sources; durable media core owns their project publication."""
         if not self.current_project:
-            self.append_chat('Система','Сначала выберите проект.')
+            self.no_project_notice()
             return
         if self.db.in_transaction:
             QMessageBox.warning(self,'Импорт заблокирован','Другая операция SQLite ещё не завершена.')
@@ -3304,7 +3394,7 @@ class Studio(QMainWindow):
 
     def import_reference_path(self, filename):
         if not self.current_project:
-            self.append_chat('Система','Сначала выберите проект.')
+            self.no_project_notice()
             return
         src=Path(filename)
         if not src.is_file() or src.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -4316,7 +4406,7 @@ class Studio(QMainWindow):
 
     def import_assets(self):
         if not self.current_project:
-            self.append_chat('Система', 'Сначала выберите проект.')
+            self.no_project_notice()
             return
         paths, _ = QFileDialog.getOpenFileNames(self, 'Выберите исходные файлы')
         if not paths: return
@@ -4401,6 +4491,15 @@ class Studio(QMainWindow):
         if not (user or assistant):
             self.technical_log.append(
                 '<b>' + html.escape(who) + ':</b> ' + html.escape(message).replace('\n', '<br>'))
+            # 1.4.1: these lines are the program talking to the owner («Выберите фото», «✅ Готово»,
+            # «Задача ждёт вашего ответа», errors). Since 1.3 they went only to the hidden log and
+            # buttons looked dead. Show them in the chat as a small line and in the status bar.
+            from chat_notice import notice_html
+            import themes
+            self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
+            self.chat.insertHtml(notice_html(who, message, themes.palette(getattr(self, 'theme_key', None)).bubble_meta))
+            self.chat.ensureCursorVisible()
+            self.statusBar().showMessage(message.split('\n')[0][:220], 12000)
             return
         label = 'Вы' if user else 'AI-менеджер'
         try:
@@ -4458,8 +4557,24 @@ class Studio(QMainWindow):
         return bool(re.search(r'(?<![\w])(?:'+verbs+r')(?![\w])',text))
 
     def open_photo_tools(self, tab='color', prompt='', use_reference=None):
+        if not self.current_project:
+            self.no_project_notice()
+            return None
         if not self.checked_source():
-            self.append_chat('Система', 'Выберите исходную фотографию (не эталон) в разделе «Обработка контента».')
+            # 1.4.1: nothing selected yet but photos are in the sources — take the first one.
+            photos = [p for p in self.working_sources if Path(p).suffix.lower() in IMAGE_EXTENSIONS
+                      and not same_file(p, getattr(self.reference, 'path', None))]
+            if photos and not getattr(self.source, 'path', None):
+                self.source_list.setCurrentRow(self.working_sources.index(photos[0]))
+        if not self.checked_source():
+            selected = getattr(self.source, 'path', None)
+            if selected and Path(selected).suffix.lower() not in IMAGE_EXTENSIONS:
+                text = ('Выбран не фотофайл. Фото-инструменты работают с фотографиями.\n'
+                        'Для видео нажмите «🎬 Монтаж видео».')
+            else:
+                text = ('Выберите фотографию: щёлкните её в «Материалах» слева, нажмите «Импортировать исходники» '
+                        'или перетащите файл в «Исходники».')
+            QMessageBox.information(self, 'Обработка фото', text)
             return None
         from photo_panel import open_tools
         return open_tools(self, models_dir=ROOT/'models', tab=tab, prompt=prompt, use_reference=use_reference)
@@ -4579,7 +4694,7 @@ class Studio(QMainWindow):
                 self._pending_ai_tasks.pop(pid,None)
             self.current_project=None
             self.active_document_id=None
-            self.refresh_projects(None if scope=='project' else pid)
+            self.refresh_after_delete(None if scope=='project' else pid)
             if scope in ('project','chat'):
                 self.chat.clear()
             if scope=='project':
@@ -4638,7 +4753,7 @@ class Studio(QMainWindow):
                 self._pending_ai_tasks.pop(pid,None)
             self.current_project=None
             self.active_document_id=None
-            self.refresh_projects(None if scope=='project' else pid)
+            self.refresh_after_delete(None if scope=='project' else pid)
             if scope in ('project','chat'):self.chat.clear()
             self._pending_project_delete=None
             return {'status':'applied','completion_verified':True,'backup':str(receipt.backup),
