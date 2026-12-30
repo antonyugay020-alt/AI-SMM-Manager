@@ -388,7 +388,8 @@ class PublicationPlanPanel(QWidget):
 
     def _icon(self, path):
         if pm.file_kind(path) == 'image':
-            pix = QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix = load_preview(path, QSize(64, 64))
             if not pix.isNull():
                 return QIcon(pix.scaled(QSize(64, 64), Qt.AspectRatioMode.KeepAspectRatio,
                                         Qt.TransformationMode.SmoothTransformation))

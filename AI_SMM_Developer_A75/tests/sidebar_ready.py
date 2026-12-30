@@ -52,7 +52,9 @@ class ReadyList(QListWidget):
             item.setData(Qt.UserRole, path)
             item.setToolTip(path)
             if Path(path).suffix.lower() in IMAGES:
-                pix = QPixmap(path)
+                from PySide6.QtCore import QSize
+                from media_preview_image import load_preview
+                pix = load_preview(path, QSize(36, 28))
                 if not pix.isNull():
                     item.setIcon(QIcon(pix.scaled(36, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
             self.addItem(item)

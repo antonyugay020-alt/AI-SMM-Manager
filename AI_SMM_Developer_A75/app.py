@@ -1213,7 +1213,12 @@ class Preview(QWidget):
             self.image.setPixmap(QPixmap())
             self.image.setText('Нет изображения')
             return
-        pix = QPixmap(str(self.path))
+        if not Path(str(self.path)).exists():
+            self.image.setPixmap(QPixmap())
+            self.image.setText('Файл не найден: он удалён или перемещён.')
+            return
+        from media_preview_image import load_preview
+        pix = load_preview(self.path, self.image.size())
         label = ''
         if pix.isNull():
             import video_preview as vp
@@ -1497,6 +1502,15 @@ class Studio(QMainWindow):
         self.source_list.setToolTip("Ctrl/Shift — выделить несколько файлов для пакетной обработки")
         source_layout.addWidget(self.source_list)
         source_actions = QHBoxLayout()
+        # 1.4.1: processing starts next to the files, not only from the sidebar or the chat.
+        self.process_photo_button = QPushButton('🖼 Обработать фото…')
+        self.process_photo_button.setToolTip('Цвет, кадр, свет, надписи, удаление объекта, ИИ-правка')
+        self.process_photo_button.clicked.connect(lambda: self.open_photo_tools())
+        source_actions.addWidget(self.process_photo_button)
+        self.montage_button = QPushButton('🎬 Монтаж видео')
+        self.montage_button.setToolTip('Шкала, разрез, переходы, надписи, экспорт')
+        self.montage_button.clicked.connect(lambda: self.media_mode.setCurrentIndex(1))
+        source_actions.addWidget(self.montage_button)
         remove_source_btn = QPushButton('Убрать выбранные')
         remove_source_btn.clicked.connect(self.remove_workspace_sources)
         source_actions.addWidget(remove_source_btn)
@@ -1914,7 +1928,8 @@ class Studio(QMainWindow):
         label=QLabel();label.setAlignment(Qt.AlignCenter)
         label.setMinimumSize(400,400)
         if path.suffix.lower() in ('.jpg','.jpeg','.png','.webp'):
-            pix=QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix=load_preview(path,QSize(800,600))
             if not pix.isNull():label.setPixmap(pix.scaled(QSize(800,600),Qt.KeepAspectRatio,Qt.SmoothTransformation))
         else:
             label.setText('Видео: '+path.name+'\nДля просмотра нажмите «Открыть файл».')
@@ -1991,7 +2006,8 @@ class Studio(QMainWindow):
             return
         self.pub_preview_info.setText(path.name+'\n'+self.media_review_status(str(path)))
         if path.suffix.lower() in ('.jpg','.jpeg','.png','.webp'):
-            pix=QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix=load_preview(path,QSize(420,340))
             if not pix.isNull():
                 self.pub_preview.setPixmap(pix.scaled(QSize(420,340),Qt.KeepAspectRatio,Qt.SmoothTransformation));return
         self.pub_preview.setText('Видео — двойной щелчок для просмотра')
@@ -2186,7 +2202,8 @@ class Studio(QMainWindow):
                 item=QListWidgetItem(friendly_name(file)+'\n'+review)
                 item.setData(Qt.UserRole,str(file))
                 if file.suffix.lower() in ('.png','.jpg','.jpeg','.webp'):
-                    pix=QPixmap(str(file))
+                    from media_preview_image import load_preview
+                    pix=load_preview(file,QSize(132,132))
                     if not pix.isNull():item.setIcon(QIcon(pix.scaled(QSize(132,132),Qt.KeepAspectRatio,Qt.SmoothTransformation)))
                 else:item.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
                 self.ready_media.addItem(item)
@@ -2977,6 +2994,17 @@ class Studio(QMainWindow):
             self.current_project = None
             self.select_project(-1)
 
+    def refresh_after_delete(self, select_id):
+        """1.4.1: a deletion asked for in the chat runs inside that dialogue turn, which is no
+        competing operation. Without this the view of a deleted project stayed on screen
+        (owner screenshot: its files in «Материалы» and «Исходники» after «удали проект»)."""
+        applying = getattr(self, '_dialogue_applying', False)
+        self._dialogue_applying = False
+        try:
+            self.refresh_projects(select_id)
+        finally:
+            self._dialogue_applying = applying
+
     def add_project(self):
         from project_operation_guard import project_operation_busy
         if project_operation_busy(self):
@@ -3164,7 +3192,8 @@ class Studio(QMainWindow):
         from media_names import friendly_name
         item = QListWidgetItem(friendly_name(path))
         if Path(path).suffix.lower() in IMAGE_EXTENSIONS:
-            pix = QPixmap(str(path))
+            from media_preview_image import load_preview
+            pix = load_preview(path, QSize(84, 70))
             if not pix.isNull():
                 item.setIcon(QIcon(pix.scaled(84, 70, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
         item.setToolTip(str(path) + "\nДвойной щелчок — большой просмотр")
@@ -3265,10 +3294,17 @@ class Studio(QMainWindow):
         if not paths: return
         self.import_reference_path(paths[0])
 
+    def no_project_notice(self):
+        """1.4.1: without a project nothing can be imported or processed; say so in a window,
+        not only in the chat (owner screenshot: dropped files silently did nothing)."""
+        QMessageBox.information(self, 'Нет проекта',
+            'Файлы и результаты хранятся в проекте, а проекта сейчас нет.\n\n'
+            'Создайте проект кнопкой «+» слева вверху или выберите его в списке «Проект».')
+
     def import_asset_paths(self, paths, select_new=False, into_workspace=False):
         """UI selects sources; durable media core owns their project publication."""
         if not self.current_project:
-            self.append_chat('Система','Сначала выберите проект.')
+            self.no_project_notice()
             return
         if self.db.in_transaction:
             QMessageBox.warning(self,'Импорт заблокирован','Другая операция SQLite ещё не завершена.')
@@ -3304,7 +3340,7 @@ class Studio(QMainWindow):
 
     def import_reference_path(self, filename):
         if not self.current_project:
-            self.append_chat('Система','Сначала выберите проект.')
+            self.no_project_notice()
             return
         src=Path(filename)
         if not src.is_file() or src.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -4316,7 +4352,7 @@ class Studio(QMainWindow):
 
     def import_assets(self):
         if not self.current_project:
-            self.append_chat('Система', 'Сначала выберите проект.')
+            self.no_project_notice()
             return
         paths, _ = QFileDialog.getOpenFileNames(self, 'Выберите исходные файлы')
         if not paths: return
@@ -4458,6 +4494,9 @@ class Studio(QMainWindow):
         return bool(re.search(r'(?<![\w])(?:'+verbs+r')(?![\w])',text))
 
     def open_photo_tools(self, tab='color', prompt='', use_reference=None):
+        if not self.current_project:
+            self.no_project_notice()
+            return None
         if not self.checked_source():
             self.append_chat('Система', 'Выберите исходную фотографию (не эталон) в разделе «Обработка контента».')
             return None
@@ -4579,7 +4618,7 @@ class Studio(QMainWindow):
                 self._pending_ai_tasks.pop(pid,None)
             self.current_project=None
             self.active_document_id=None
-            self.refresh_projects(None if scope=='project' else pid)
+            self.refresh_after_delete(None if scope=='project' else pid)
             if scope in ('project','chat'):
                 self.chat.clear()
             if scope=='project':
@@ -4638,7 +4677,7 @@ class Studio(QMainWindow):
                 self._pending_ai_tasks.pop(pid,None)
             self.current_project=None
             self.active_document_id=None
-            self.refresh_projects(None if scope=='project' else pid)
+            self.refresh_after_delete(None if scope=='project' else pid)
             if scope in ('project','chat'):self.chat.clear()
             self._pending_project_delete=None
             return {'status':'applied','completion_verified':True,'backup':str(receipt.backup),

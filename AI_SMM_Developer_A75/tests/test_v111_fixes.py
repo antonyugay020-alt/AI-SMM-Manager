@@ -281,7 +281,7 @@ class VideoSourcePreview(unittest.TestCase):
 
     def test_source_pane_uses_the_frame(self):
         block = APP
-        start = block.index("        pix = QPixmap(str(self.path))")
+        start = block.index("        pix = load_preview(self.path, self.image.size())")
         self.assertIn('vp.frame(self.path)', block[start:start + 1200])
         self.assertNotIn('(видео/аудио или неподдерживаемый формат)', block)
 

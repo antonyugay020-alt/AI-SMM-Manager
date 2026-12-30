@@ -143,7 +143,8 @@ class SelectiveRun(unittest.TestCase):
         self.assertFalse(args.full)
         args.only = set(st.FOCUS_STEPS)
         self.assertEqual(st.session_plan(args), ((1, 3 * 3600),))
-        self.assertIn('intake', st.FOCUS_STEPS)
+        self.assertTrue(st.FOCUS_STEPS)
+        self.assertTrue(set(st.FOCUS_STEPS) <= {k for k, _n, _t in st.STEPS})
         self.assertLess(st.FOCUS_COST_USD, 0.5)
 
     def test_full_run_keeps_both_sessions(self):

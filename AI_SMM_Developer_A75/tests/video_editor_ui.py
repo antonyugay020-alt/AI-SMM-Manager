@@ -18,7 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QPointF, QRectF, QRunnable, QThread, QThreadPool, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QMimeData, QObject, QPointF, QRectF, QRunnable, QSize, QThread, QThreadPool, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QInputDialog, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit,
@@ -96,7 +96,8 @@ class FrameGrabber(QObject):
         if vp.kind_of(path) == 'image':
             key = (path, 0.0)
             if key not in self.cache:
-                pix = QPixmap(str(path))
+                from media_preview_image import load_preview
+                pix = load_preview(path, QSize(1920, 1080))
                 if not pix.isNull():
                     self.cache[key] = pix
             return self.cache.get(key)
