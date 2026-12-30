@@ -195,7 +195,7 @@ class GradingPanel:
             limit = pg.HSL_LIMITS[attr]
             self.hsl[attr] = _slider(-limit, limit, 0, lambda v, k=i: self._set_hsl(k, v))
             form.addRow(title, self.hsl[attr])
-        reset = QPushButton('Сбросить все цвета и кривые')
+        reset = QPushButton('Сбросить цвет, свет и кривые')
         reset.clicked.connect(lambda *_: self.reset_all())
         form.addRow(reset)
         outer.setWidget(body)
@@ -213,6 +213,12 @@ class GradingPanel:
         self.mono.blockSignals(False)
         self._show_curve()
         self._show_hsl()
+        # Пресет меняет и свет (экспозиция, тени, виньетка…): ползунки «Ручной правки» показывают то же.
+        for attr, box in (getattr(self.tab, 'sliders', None) or {}).items():
+            if attr in pg.PRESET_FIELDS and hasattr(self.m, attr):
+                box.blockSignals(True)
+                box.setValue(int(getattr(self.m, attr)))
+                box.blockSignals(False)
 
     def _set(self, attr, value):
         setattr(self.m, attr, value)
@@ -257,8 +263,10 @@ class GradingPanel:
         self.tab._schedule()
 
     def reset_all(self):
-        for attr in pg.BALANCE:
-            setattr(self.m, attr, 0)
+        """Всё, что меняет пресет: баланс, свет, кривые, цвета (кадр, надписи и маски остаются)."""
+        for attr in pg.PRESET_FIELDS:
+            if attr not in ('curves', 'hsl', 'mono'):
+                setattr(self.m, attr, 0)
         self.m.mono = False
         self.m.curves = {}
         self.m.hsl = {}
