@@ -82,13 +82,16 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'chat_actions': 7 * TURN_TIMEOUT + HANG_MARGIN,
                     'month': MONTH_TIMEOUT + HANG_MARGIN,
                     'media_chain': 2 * TURN_TIMEOUT + HANG_MARGIN,
+                    'chat_editors': 2 * TURN_TIMEOUT + VIDEO_TIMEOUT + 60 + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
 # Выборочный прогон (по умолчанию): только то, что новое в этой версии, чтобы не платить повторно
 # за уже проверенное. Полный прогон — ключ --full.
 FOCUS_VERSION = '1.5'
-FOCUS_STEPS = ('photo_grading', 'video_effects')
-FOCUS_COST_USD = 0.0    # 1.5: кривые, маски, эффекты видео, ритм — всё локально, без облака
+FOCUS_STEPS = ('photo_grading', 'video_effects', 'chat_editors')
+FOCUS_COST_USD = 0.0    # 1.5: кривые, маски, эффекты видео, ритм и чат (Gemma на ПК) — всё локально
+CHAT_PHOTO_15 = 'Сделай небо темнее и примени пресет плёнка'
+CHAT_VIDEO_15 = 'Сделай видео чёрно-белым с плавным наездом, а голос как у робота'
 MEDIA_TASK = 'Сделай фото витрины теплее и ярче'
 SCAN_TEXT = ('ПРАЙС-ЛИСТ АПТЕКИ', 'Витамин С 500 мг — 320 руб.', 'Термометр электронный — 450 руб.',
              'Доставка по району за 2 часа')
@@ -111,6 +114,7 @@ STEPS = (
     ('video_kie', '5', 'Видео: ИИ-правка отрезка через Kie (Kling)'),
     ('video_editor', '5', 'Видеоредактор: шкала, разрез, надпись, экспорт 1080p'),
     ('video_effects', '5', 'Видео 1.5: эффекты, голос, стабилизация, хромакей, GIF, ритм, автокадр'),
+    ('chat_editors', '5', 'Чат 1.5: «небо темнее + пресет», «ч/б + наезд + робот» — модель чата составляет шаги'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
     ('document_buttons', 'все', 'Кнопки документов: создать, сохранить правку, переименовать, в раздел, удалить'),
@@ -799,6 +803,7 @@ class Session:
         s.step('video_kie', s.video_kie, needs=('project',))
         s.step('video_editor', s.video_editor, needs=('project',))
         s.step('video_effects', s.video_effects, needs=('project',))
+        s.step('chat_editors', s.chat_editors, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('chat_actions', s.chat_actions, needs=('project',))
         s.step('document_buttons', s.document_buttons, needs=('project',))
@@ -1230,6 +1235,65 @@ class Session:
         require(abs(duration - expected) < 0.5, f'длительность {duration:.2f} вместо {expected:.2f}')
         require(110 < tempo < 130, f'ритм найден неверно: {tempo}')
         require(len(reframe) > 3 and reframe[-1] > reframe[0] + 0.4, f'автокадр не следит за объектом: {reframe}')
+        return details
+
+    def chat_editors(self, shots):
+        """1.5: новые инструменты из чата — модель чата (Gemma на ПК) составляет шаги, программа выполняет."""
+        s = self
+        pid = s.state['pid']
+        if not (_ollama_models() or []):
+            return {'_status': 'skip', '_note': 'Ollama не запущена — чат на Gemma не проверить'}
+        details = {}
+        # фото
+        s.studio.show_section('content')
+        s.studio.source.show_file(str(s.media['photo']))
+        s.pump()
+        s.card_choice = 'run'
+        before = s.results_count()
+        turn = s.send(CHAT_PHOTO_15)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'photo_tools_dialog', None) is not None, 60)
+        d = getattr(s.studio, 'photo_tools_dialog', None)
+        plan = d.plan_label.text() if d is not None else ''
+        details['фото: план'] = plan
+        details['фото: ход'] = state
+        if d is not None:
+            shots.append(s.shot('chat_photo15', d))
+            d.save_version()
+            s.pump(10)
+            d.reject()
+            s.pump()
+        require(d is not None, 'окно фото не открылось по команде из чата')
+        require('Пресет' in plan, 'в плане нет пресета: ' + plan[:200])
+        require('небо' in plan, 'в плане нет правки неба: ' + plan[:200])
+        require(s.results_count() > before, 'версия фото не сохранилась')
+        # видео
+        clip = make_video(s.run_dir / 'media', s.speech, name='чат 1.5.mp4')
+        if clip is None:
+            details['_status'] = 'warn'
+            details['_note'] = 'FFmpeg не найден: видео-часть не проверена'
+            return details
+        before = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                              (pid,)).fetchone()[0]
+        s.studio.source.show_file(str(clip))
+        s.pump()
+        started = time.time()
+        turn = s.send(CHAT_VIDEO_15)
+        ok, state = s.wait_turn(pid, turn, TURN_TIMEOUT)
+        s.wait(lambda: getattr(s.studio, 'video_worker', None) is None, VIDEO_TIMEOUT)
+        after = s.db.execute("SELECT COUNT(*) FROM project_files WHERE project_id=? AND kind='video'",
+                             (pid,)).fetchone()[0]
+        lines = [line for line in s.chat[-12:] if 'Эффект' in str(line) or 'Голос' in str(line)
+                 or 'План обработки видео' in str(line)]
+        details.update({'видео: ход': state, 'видео: план в чате': lines[-3:],
+                        'видео: секунд': round(time.time() - started, 1), 'чат': s.chat[-8:]})
+        shots.append(s.shot('chat_video15'))
+        joined = ' '.join(str(x) for x in s.chat[-12:])
+        require('Эффект: чёрно-белое' in joined, 'модель не поставила эффект ч/б')
+        require(after > before, 'видео с эффектами не собрано')
+        if 'Голос: робот' not in joined or 'наезд' not in joined:
+            details['_status'] = 'warn'
+            details['_note'] = 'модель чата поставила не все шаги (наезд или голос) — см. план в чате'
         return details
 
     def wait_job(self, dialog, timeout):

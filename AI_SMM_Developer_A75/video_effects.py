@@ -328,3 +328,20 @@ def reframe_points(path, src_in, src_out, speed, target_size, *, fps=4, run=subp
     for i in range(0, len(centres), step):
         points.append((round(i / fps / (speed or 1.0), 3), round(pan_for_centre(centres[i], w0 / h0, W / H), 3)))
     return points
+
+
+def _pw_num(value) -> str:
+    return ('%.4f' % float(value)).rstrip('0').rstrip('.') or '0'
+
+
+def piecewise(points, var='(t-S)') -> str:
+    """Выражение FFmpeg: линейно между точками [(время, значение), …] по переменной var."""
+    points = sorted(points)
+    if len(points) == 1:
+        return _pw_num(points[0][1])
+    expr = _pw_num(points[-1][1])
+    for (t0, v0), (t1, v1) in reversed(list(zip(points, points[1:]))):
+        span = (t1 - t0) or 1e-3
+        expr = f'if(lt({var},{_pw_num(t1)}),{_pw_num(v0)}+({_pw_num(v1 - v0)})*({var}-{_pw_num(t0)})/{_pw_num(span)},{expr})'
+    t0, v0 = points[0]
+    return f'if(lt({var},{_pw_num(t0)}),{_pw_num(v0)},{expr})'

@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from video_effects import piecewise  # noqa: F401  (1.5: shared with the chat video engine)
 from video_project import ProjectError, VideoProject, position_at
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -96,19 +97,6 @@ def atempo_chain(speed: float) -> list:
         speed /= 0.5
     parts.append(speed)
     return ['atempo=' + _n(p) for p in parts if abs(p - 1.0) > 1e-6] or []
-
-
-def piecewise(points, var='(t-S)') -> str:
-    """Выражение FFmpeg: линейно между точками [(время, значение), …] по переменной var."""
-    points = sorted(points)
-    if len(points) == 1:
-        return _n(points[0][1])
-    expr = _n(points[-1][1])
-    for (t0, v0), (t1, v1) in reversed(list(zip(points, points[1:]))):
-        span = (t1 - t0) or 1e-3
-        expr = f'if(lt({var},{_n(t1)}),{_n(v0)}+({_n(v1 - v0)})*({var}-{_n(t0)})/{_n(span)},{expr})'
-    t0, v0 = points[0]
-    return f'if(lt({var},{_n(t0)}),{_n(v0)},{expr})'
 
 
 def _ass_colour(color: str) -> str:

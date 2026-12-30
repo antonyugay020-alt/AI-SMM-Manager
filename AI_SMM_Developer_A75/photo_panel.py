@@ -33,7 +33,8 @@ import photo_tools as pt
 PREVIEW_SIDE = 900
 UNDO_LIMIT = 6
 
-TABS = {'photo_color': 'color', 'photo_remove': 'remove', 'photo_generative': 'generative'}
+TABS = {'photo_color': 'color', 'photo_remove': 'remove', 'photo_generative': 'generative',
+        'photo_preset': 'grading', 'photo_hsl': 'grading', 'photo_local': 'local'}
 
 
 def classify(text: str) -> str:
@@ -232,6 +233,38 @@ class PhotoToolsDialog(QDialog):
                 slider.setValue(value)
             if self.reference_path and use_reference is not False and (use_reference or color.use_reference):
                 self.use_reference.setChecked(True)
+        self.plan_notes = self._apply_plan_15()
+
+    def _apply_plan_15(self) -> list:
+        """1.5: пресет, отдельные цвета и правки только неба или человека из плана чата. Возвращает замечания."""
+        steps = [st for st in (self.plan.steps if self.plan else [])
+                 if st.tool in ('photo_preset', 'photo_hsl', 'photo_local')]
+        notes = []
+        if not steps:
+            return notes
+        if self.manual.base is None:
+            self.manual.base = self.thumb.copy()
+        for st in steps:
+            if st.tool == 'photo_preset':
+                name = next((n for n in self.grading.presets
+                             if n.casefold().lstrip('★ ') == st.preset.casefold().lstrip('★ ')), None)
+                if name is None or not self.grading.apply_preset(name, (st.amount or 100) / 100):
+                    notes.append('пресет «' + st.preset + '» не найден')
+            elif st.tool == 'photo_hsl':
+                self.manual.m.hsl[st.color_range] = [int(st.hue), int(st.saturation), int(st.brightness)]
+                self.grading.sync()
+            else:
+                local = self.local.add(st.area, quiet=True)
+                if local is None:
+                    notes.append(('небо' if st.area == 'sky' else 'человек') + ' на фото не найден(о)')
+                    continue
+                local.exposure, local.contrast = int(st.brightness), int(st.contrast)
+                local.saturation, local.warmth = int(st.saturation), int(st.warmth)
+        self.manual.after_change()
+        self._update_preview()
+        if notes:
+            self.status.setText('Не получилось: ' + '; '.join(notes) + '.')
+        return notes
 
     # ------------------------------------------------------------------ UI
     def _build(self, prompt):
@@ -806,6 +839,8 @@ def route_instruction(studio, text, *, models_dir, use_reference=None, steps=Non
     if chain is not None and chain.owns(getattr(studio, 'task_dialogue_turn_id', None)):
         # 1.4: a task of «Выполнить задачи» is applied and saved here, the chain waits for it.
         studio.append_chat('AI-менеджер', 'Выполняю по плану: ' + mc.describe_plan(plan.steps))
+        if getattr(dialog, 'plan_notes', None):
+            studio.append_chat('Система', 'Не получилось: ' + '; '.join(dialog.plan_notes) + '.')
         dialog.run_unattended(chain, chain.media_started())
         return True
     lines = ['Открыл «Фото-инструменты». План по вашей просьбе:', mc.describe_plan(plan.steps)]
@@ -813,6 +848,8 @@ def route_instruction(studio, text, *, models_dir, use_reference=None, steps=Non
         lines.append('Для ИИ-правки нужен ключ Kie.ai: «AI-движки» → «Ключи API и расходы».')
     if plan.unparsed:
         lines.append('Не понял часть просьбы: «' + '», «'.join(plan.unparsed) + '». Уточните её отдельно.')
-    lines.append(TAB_HINTS[tab])
+    if getattr(dialog, 'plan_notes', None):
+        lines.append('Не получилось: ' + '; '.join(dialog.plan_notes) + '.')
+    lines.append(TAB_HINTS.get(tab, 'Проверьте предпросмотр и нажмите «Сохранить версию».'))
     studio.append_chat('AI-менеджер', '\n'.join(lines))
     return True

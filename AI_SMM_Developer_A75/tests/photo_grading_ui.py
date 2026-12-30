@@ -477,7 +477,7 @@ class LocalPanel:
         return True
 
     # ---- локальные правки
-    def add(self, kind):
+    def add(self, kind, quiet=False):
         local = pg.LocalAdjust(kind, params=pg.default_params(kind), exposure=30 if kind != 'sky' else -30)
         if kind == 'sky':
             local.saturation = 20
@@ -485,7 +485,8 @@ class LocalPanel:
             try:
                 pg.local_mask(local, self.tab.base, self.tab._masks)
             except pg.GradingError as exc:
-                QMessageBox.information(self.widget, 'Локальная правка', str(exc))
+                if not quiet:   # из чата: без окна, причину скажет чат
+                    QMessageBox.information(self.widget, 'Локальная правка', str(exc))
                 return None
         if kind == 'brush' and self.tab.base is not None:
             local.mask = Image.new('L', self.tab.base.size, 0)

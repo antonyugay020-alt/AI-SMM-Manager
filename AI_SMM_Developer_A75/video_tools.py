@@ -104,9 +104,54 @@ def atempo_chain(speed: float) -> list:
     return ['atempo=' + _num(p) for p in parts]
 
 
+def aspect_size(width, height, aspect):
+    """Размер кадра после обрезки под ``aspect`` (как crop_filter), чётные стороны."""
+    if not aspect:
+        return width // 2 * 2, height // 2 * 2
+    a, b = (int(x) for x in aspect.split(':'))
+    w, h = min(width, height * a / b), min(height, width * b / a)
+    return int(w) // 2 * 2, int(h) // 2 * 2
+
+
+def geometry(source, steps, *, run=subprocess.run, which=shutil.which):
+    """(ширина, высота, длительность) итогового кадра: после обрезки по времени, кадрирования и скорости."""
+    info = vx.probe(source, run=run, which=which)
+    start, end = _trim(steps)
+    length = max(0.1, (end if end is not None else (info.duration or 0.0)) - start)
+    speed = next((s.speed for s in steps if s.tool == 'video_speed' and s.speed), 1.0)
+    aspect = next((s.aspect for s in steps if s.tool in ('video_reframe', 'video_crop') and s.aspect), '')
+    width, height = aspect_size(info.width, info.height, aspect)
+    return width, height, length / speed, length
+
+
+def reframe_filter(aspect, pan_x) -> str:
+    a, b = (int(x) for x in aspect.split(':'))
+    return (f"crop=w=min(iw\\,ih*{a}/{b}):h=min(ih\\,iw*{b}/{a}):x='(iw-ow)*({pan_x})':y=(ih-oh)/2,"
+            'scale=w=trunc(iw/2)*2:h=trunc(ih/2)*2,setsar=1')
+
+
+def effect_chain(steps, size, duration) -> list:
+    """Фильтры эффектов 1.5 по готовому кадру (после кадрирования и скорости)."""
+    import video_effects as fx
+    effects = [[s.effect, s.amount or fx.EFFECTS[s.effect][1]] for s in steps if s.tool == 'video_effect']
+    if not effects:
+        return []
+    width, height = size
+    out = []
+    zoom = fx.zoom_effect(effects, duration)
+    if zoom:
+        z0, z1 = zoom
+        out += ['fps=30', f"zoompan=z='{_num(z0)}+({_num(z1 - z0)})*min(1,(on/30)/{_num(max(duration, 0.1))})'"
+                f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={width}x{height}:fps=30", 'setsar=1']
+    return out + fx.effect_filters(effects, width, height, duration)
+
+
 def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
-              lut=None, subtitles=None) -> VideoJob:
-    """``lut`` and ``subtitles`` are bare file names in the folder FFmpeg runs in."""
+              lut=None, subtitles=None, size=None, duration=None, stab=None, pan_x=None) -> VideoJob:
+    """``lut`` and ``subtitles`` are bare file names in the folder FFmpeg runs in.
+
+    1.5: ``size`` and ``duration`` of the final frame (for effects), ``stab`` — the vidstab motion file
+    (None: deshake), ``pan_x`` — the time expression of the auto-reframe."""
     steps = [s for s in steps if s.tool not in mc.CLOUD_VIDEO_TOOLS]
     if not steps:
         raise VideoToolError('В плане нет шагов обработки видео')
@@ -130,7 +175,21 @@ def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
         head += ['-t', _num(trim.end - (trim.start or 0))]
     head += ['-i', str(source)]
     filters, audio = [], []
+    import video_effects as fx
+    stabilize = next((s for s in done if s.tool == 'video_stabilize'), None)
+    if stabilize is not None:
+        filters.append(fx.stabilize_filter(stabilize.amount or 15, stab))
+    reframe = next((s for s in done if s.tool == 'video_reframe'), None)
+    if reframe is not None:
+        if pan_x is None:
+            skipped.append(reframe)
+            done.remove(reframe)
+            reframe = None
+        else:
+            filters.append(reframe_filter(reframe.aspect or '9:16', pan_x))
     for step in done:
+        if step.tool == 'video_crop' and reframe is not None:
+            continue            # кадр уже обрезан автокадром
         if step.tool == 'video_crop':
             filters.append(crop_filter(step.aspect))
         elif step.tool == 'video_color':
@@ -140,6 +199,16 @@ def build_job(source, output, steps, *, nvenc=False, has_audio=True, ctx=None,
         elif step.tool == 'video_speed':
             filters.append('setpts=PTS/' + _num(step.speed))
             audio += atempo_chain(step.speed)
+    voice = next((s for s in done if s.tool == 'video_voice'), None)
+    if voice is not None:
+        audio += ['aresample=48000'] + fx.voice_filters(voice.voice)
+    if any(s.tool == 'video_effect' for s in done):
+        if size is None or duration is None:
+            for step in [s for s in done if s.tool == 'video_effect']:
+                done.remove(step)
+                skipped.append(step)
+        else:
+            filters += effect_chain(done, size, duration)
     if subtitles:
         # After crop and speed: the text sits on the final frame and timeline.
         filters.append(vx.subtitles_filter(subtitles))
@@ -287,6 +356,38 @@ def _upscale(source, step, quote, output, ctx, run, notify, notes, done, skipped
         va.copy_result(source, output)
 
 
+def _prepare_15(base, steps, work, start, end, run, which, notify, notes) -> dict:
+    """Размер кадра для эффектов, файл движений для стабилизации, путь кадра для автокадра."""
+    tools = {s.tool for s in steps}
+    extra = {}
+    if not tools & {'video_effect', 'video_stabilize', 'video_reframe'}:
+        return extra
+    import video_effects as fx
+    try:
+        width, height, duration, length = geometry(base, steps, run=run, which=which)
+    except vx.VideoExtraError as exc:
+        notes.append('Эффекты: ' + str(exc))
+        return extra
+    extra.update(size=(width, height), duration=duration)
+    if 'video_stabilize' in tools and fx.has_filter('vidstabdetect'):
+        notify('Анализирую дрожание камеры…')
+        proc = run(fx.stabilize_detect_args(base, start, start + length, 'stab.trf'), cwd=str(work),
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S,
+                   creationflags=_flags())
+        if proc.returncode == 0 and (Path(work) / 'stab.trf').is_file():
+            extra['stab'] = 'stab.trf'
+        else:
+            notes.append('Стабилизация: подробный анализ не удался, применена простая (deshake).')
+    if 'video_reframe' in tools:
+        notify('Ищу главный объект в кадре…')
+        try:
+            points = fx.reframe_points(base, start, start + length, 1.0, (width, height), run=run)
+            extra['pan_x'] = fx.piecewise(points, 't')
+        except (ValueError, OSError) as exc:
+            notes.append('Автокадр не выполнен: ' + str(exc))
+    return extra
+
+
 def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shutil.which,
              notify=None):
     """Execute the plan into ``output``. Returns (path, done, skipped, notes).
@@ -371,14 +472,15 @@ def run_plan(source, output, steps, *, ctx=None, run=subprocess.run, which=shuti
                 else:
                     notify('Распознаю речь для субтитров. Это может занять несколько минут.')
                     subtitles = _make_subtitles(base, work, srt_copy, steps, ctx, notes, run)
+            extra = _prepare_15(base, steps, work, start, end, run, which, notify, notes)
             notify('Собираю итоговое видео…')
             job = build_job(base, output, steps, nvenc=nvenc, has_audio=audio, ctx=ctx,
-                            lut=lut, subtitles=subtitles)
+                            lut=lut, subtitles=subtitles, **extra)
             proc = run(job.args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S,
                        creationflags=_flags(), cwd=str(work))
             if proc.returncode and nvenc:
                 job = build_job(base, output, steps, nvenc=False, has_audio=audio, ctx=ctx,
-                                lut=lut, subtitles=subtitles)
+                                lut=lut, subtitles=subtitles, **extra)
                 proc = run(job.args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=FFMPEG_LIMIT_S,
                            creationflags=_flags(), cwd=str(work))
             if proc.returncode or not output.is_file() or output.stat().st_size == 0:

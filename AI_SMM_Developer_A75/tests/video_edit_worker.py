@@ -182,7 +182,8 @@ def start_video_edit(studio, steps, instruction=''):
         return None
     if not plan.steps:
         studio.append_chat('AI-менеджер', 'Не понял, что сделать с видео. Опишите обрезку, склейку, '
-                           'формат кадра, цвет, скорость, субтитры, ИИ-правку отрезка или повышение разрешения.')
+                           'формат кадра, цвет, скорость, субтитры, эффект (ч/б, винтаж, наезд…), голос, '
+                           'стабилизацию, автокадр, ИИ-правку отрезка или повышение разрешения.')
         return None
     ctx = video_context(studio, source, plan.steps)
     studio.append_chat('AI-менеджер', plan_message(plan, ctx))
