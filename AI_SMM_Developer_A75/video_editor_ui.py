@@ -218,6 +218,11 @@ class TimelineView(QWidget):
             p.drawLine(int(x), RULER_H - 8, int(x), RULER_H)
             p.drawText(int(x) + 3, RULER_H - 10, fmt_time(t)[:-3])
             t += step
+        if self.project.beats:
+            p.setPen(QPen(QColor('#2f9e6b'), 1))
+            for b in self.project.beats:
+                x = self.x_of(b)
+                p.drawLine(int(x), RULER_H - 5, int(x), RULER_H)
         for i, (name, title) in enumerate(ROWS):
             top = RULER_H + i * ROW_H
             p.fillRect(QRectF(0, top, self.width(), ROW_H), QColor('#262b33' if i % 2 else '#22272e'))
@@ -242,10 +247,10 @@ class TimelineView(QWidget):
                 if t > 0:
                     p.fillRect(QRectF(self.x_of(starts[index]), rect.top(), t * self.pps, rect.height()),
                                QColor(255, 255, 255, 60))
-            if row == 'overlays':
+            if row in ('overlays', 'main') and item.keyframes:
                 p.setBrush(QColor('#ffd54a'))
                 for k in item.keyframes:
-                    x = self.x_of(item.start + k.t)
+                    x = self.x_of(start + k.t)
                     p.drawPolygon([QPointF(x, rect.bottom() - 9), QPointF(x + 4, rect.bottom() - 5),
                                    QPointF(x, rect.bottom() - 1), QPointF(x - 4, rect.bottom() - 5)])
         if self.drop_index is not None:
@@ -359,6 +364,7 @@ class TimelineView(QWidget):
     def snap(self, t):
         points = [self.playhead, 0.0, self.project.main_duration()]
         points += [s for s in self.project.clip_starts()]
+        points += list(self.project.beats)
         for point in points:
             if abs(point - t) * self.pps <= 6:
                 return point
@@ -383,6 +389,13 @@ class TimelineView(QWidget):
             self.select(item)
             if row == 'main':
                 menu.addAction('Разрезать здесь', lambda: self.editor.split_at(t))
+                menu.addAction('Кадр движения здесь', lambda i=item: (self.set_playhead(t),
+                                                                       self.editor.add_clip_keyframe(i)))
+                effects = menu.addMenu('Эффект')
+                import video_effects as fx
+                for key, (title, amount, _s) in fx.EFFECTS.items():
+                    effects.addAction(title, lambda k=key, a=amount, i=item: self.editor.apply(
+                        lambda: None if any(e[0] == k for e in i.effects) else i.effects.append([k, a])))
                 speed = menu.addMenu('Скорость')
                 for value in (0.5, 0.75, 1.0, 1.5, 2.0, 3.0):
                     speed.addAction(f'×{value:g}', lambda v=value, i=item: self.editor.apply(
@@ -513,7 +526,21 @@ class PreviewCanvas(QWidget):
                 else:
                     s = max(rect.width() / src.width(), rect.height() / src.height())
                     w, h = rect.width() / s, rect.height() / s
-                    p.drawPixmap(rect, pix, QRectF(src.center().x() - w / 2, src.center().y() - h / 2, w, h))
+                    kx, ky, zoom, rotate = vp.clip_transform(clip, offset)
+                    left = (src.width() - w) * kx
+                    top = (src.height() - h) * ky
+                    cw, ch = w / zoom, h / zoom
+                    view = QRectF(left + (w - cw) / 2, top + (h - ch) / 2, cw, ch)
+                    if rotate:
+                        p.save()
+                        p.setClipRect(rect)
+                        p.translate(rect.center())
+                        p.rotate(rotate)
+                        p.translate(-rect.center())
+                        p.drawPixmap(rect, pix, view)
+                        p.restore()
+                    else:
+                        p.drawPixmap(rect, pix, view)
         else:
             p.setPen(QColor('#7d8590'))
             p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap,
@@ -568,6 +595,12 @@ class PreviewCanvas(QWidget):
                 self.editor.timeline.select(item)
                 self.drag = {'item': item, 'pos': event.position(), 'moved': False}
                 return
+        selection = self.editor.timeline.selection
+        from video_effects_ui import playhead_in
+        if isinstance(selection, vp.Clip) and selection.fit == 'cover' and rect.contains(event.position()) \
+                and playhead_in(self.editor, selection):
+            self.drag = {'item': selection, 'pos': event.position(), 'moved': False}
+            return
         self.editor.timeline.select(None)
 
     def mouseMoveEvent(self, event):
@@ -582,7 +615,13 @@ class PreviewCanvas(QWidget):
         dy = (event.position().y() - d['pos'].y()) / rect.height()
         d['pos'] = event.position()
         item = d['item']
-        if isinstance(item, vp.Overlay):
+        if isinstance(item, vp.Clip):
+            from video_effects_ui import _local_t
+            local = _local_t(self.editor, item)
+            x, y, _z, _r = vp.clip_transform(item, local)
+            # Тянем картинку: кадр сдвигается в обратную сторону.
+            self.editor.project.set_clip_keyframe(item.id, local, x=x - dx, y=y - dy)
+        elif isinstance(item, vp.Overlay):
             local = self.editor.timeline.playhead - item.start
             x, y, _ = vp.position_at(item, local)
             if item.keyframes:
@@ -612,6 +651,12 @@ class PreviewCanvas(QWidget):
         elif isinstance(item, vp.Text):
             self.editor.checkpoint_once('wheel')
             item.size = max(1.0, min(30.0, item.size * factor))
+        elif isinstance(item, vp.Clip) and item.fit == 'cover' and __import__('video_effects_ui').playhead_in(
+                self.editor, item):
+            from video_effects_ui import _local_t
+            self.editor.checkpoint_once('wheel')
+            local = _local_t(self.editor, item)
+            self.editor.project.set_clip_keyframe(item.id, local, zoom=vp.clip_transform(item, local)[2] * factor)
         else:
             return
         self.editor.after_change()
@@ -674,6 +719,8 @@ class Inspector(QScrollArea):
                 self.number('Длина перехода, с', item.transition_s, 0.1, 2, 0.05,
                             lambda v: setattr(item, 'transition_s', v))
             self.look(item.look)
+            import video_effects_ui
+            video_effects_ui.clip_section(self, item)
         elif isinstance(item, vp.Overlay):
             form.addRow(QLabel(f'<b>Наложение:</b> {Path(item.path).name}'))
             self.timing(item)
@@ -697,6 +744,8 @@ class Inspector(QScrollArea):
             hint.setWordWrap(True)
             form.addRow(hint)
             self.look(item.look)
+            import video_effects_ui
+            video_effects_ui.overlay_section(self, item)
         elif isinstance(item, vp.Text):
             form.addRow(QLabel('<b>Надпись</b>'))
             edit = QPlainTextEdit(item.text)
@@ -724,6 +773,8 @@ class Inspector(QScrollArea):
             self.number('Плавный вход, с', item.fade_in, 0, 10, 0.1, lambda v: setattr(item, 'fade_in', v))
             self.number('Плавный выход, с', item.fade_out, 0, 10, 0.1, lambda v: setattr(item, 'fade_out', v))
             self.check('Тише, когда говорят', item.duck, lambda v: setattr(item, 'duck', v))
+            import video_effects_ui
+            video_effects_ui.music_section(self, item)
         elif isinstance(item, vp.Cue):
             form.addRow(QLabel('<b>Фраза субтитров</b>'))
             edit = QPlainTextEdit(item.text)
@@ -753,10 +804,13 @@ class Inspector(QScrollArea):
         self.form.addRow(title, box)
         return box
 
-    def check(self, title, value, setter):
+    def check(self, title, value, setter, *, rebuild=False):
         box = QCheckBox()
         box.setChecked(bool(value))
         box.toggled.connect(lambda v, k=title: self.set_value(k, lambda: setter(v)))
+        if rebuild:
+            item = self.item
+            box.toggled.connect(lambda _v: QTimer.singleShot(0, lambda: self.build(item)))
         self.form.addRow(title, box)
         return box
 
@@ -1007,6 +1061,15 @@ class VideoEditorWidget(QWidget):
     def _playhead_moved(self, _t):
         self._update_time()
         self.canvas.update()
+        # Поля «Сдвиг / Увеличение / Поворот» показывают кадр в месте указателя: обновить их, когда он стоит.
+        selection = self.timeline.selection
+        if isinstance(selection, vp.Clip) and selection.keyframes:
+            if not hasattr(self, '_motion_timer'):
+                self._motion_timer = QTimer(self)
+                self._motion_timer.setSingleShot(True)
+                self._motion_timer.setInterval(200)
+                self._motion_timer.timeout.connect(lambda: self.inspector.build(self.timeline.selection))
+            self._motion_timer.start()
 
     def step(self, seconds):
         self.timeline.set_playhead(self.timeline.playhead + seconds)
@@ -1097,7 +1160,7 @@ class VideoEditorWidget(QWidget):
             self.add_files(paths, row='main')
 
     def pick_overlay(self):
-        paths = self._pick('Наложение', 'Видео и картинки (*.mp4 *.mov *.webm *.png *.jpg *.jpeg *.webp)')
+        paths = self._pick('Наложение', 'Видео, картинки и наклейки (*.mp4 *.mov *.webm *.png *.jpg *.jpeg *.webp *.gif)')
         if paths:
             self.add_files(paths, row='overlays', at=self.timeline.playhead)
 
@@ -1152,6 +1215,10 @@ class VideoEditorWidget(QWidget):
 
     def add_keyframe(self, item, local_t):
         self.apply(lambda: self.project.set_keyframe(item.id, local_t))
+
+    def add_clip_keyframe(self, clip):
+        import video_effects_ui
+        video_effects_ui.add_clip_keyframe(self, clip)
 
     def undo(self):
         if self.history.undo():

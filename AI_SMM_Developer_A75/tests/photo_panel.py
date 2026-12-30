@@ -222,7 +222,7 @@ class PhotoToolsDialog(QDialog):
         self._refresh_working()
         if use_reference is False:
             self.use_reference.setChecked(False)
-        index = {'color': 0, 'remove': 1, 'generative': 2, 'manual': 3}.get(tab, 0)
+        index = {'color': 0, 'remove': 1, 'generative': 2, 'manual': 3, 'grading': 4, 'local': 5}.get(tab, 0)
         self.tabs.setCurrentIndex(index)
         color = next((st for st in (plan.steps if plan else []) if st.tool == 'photo_color'), None)
         if color is not None:
@@ -278,6 +278,19 @@ class PhotoToolsDialog(QDialog):
         self.tabs.addTab(self._remove_tab(), 'Удалить объект')
         self.tabs.addTab(self._kie_tab(prompt), 'ИИ-правка (Kie)')
         self.tabs.addTab(self.manual.controls, 'Ручная правка')
+        # 1.5: кривые, отдельные цвета, пресеты; локальные правки по маске и слои
+        from photo_grading_ui import GradingPanel, LocalPanel
+        try:
+            from local_chat import data_root
+            presets_root = data_root()
+        except Exception:
+            presets_root = None
+        self.grading = GradingPanel(self.manual, presets_root)
+        self.local = LocalPanel(self.manual)
+        self.manual.grading_panel = self.grading
+        self.manual.local_panel = self.local
+        self.tabs.addTab(self.grading.widget, 'Кривые и цвета')
+        self.tabs.addTab(self.local.widget, 'Локально и слои')
         self.tabs.currentChanged.connect(self._tab_changed)
         right.addWidget(self.tabs, 1)
         self.progress = QProgressBar()
@@ -466,17 +479,25 @@ class PhotoToolsDialog(QDialog):
         self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
 
+    def manual_view(self) -> bool:
+        """Вкладки, которые меняют ручные настройки и показывают фото на холсте."""
+        return self.tabs.currentWidget() in (self.manual.controls, self.grading.widget, self.local.widget)
+
     def _tab_changed(self, _index):
-        manual = self.tabs.currentWidget() is self.manual.controls
-        if not manual and self.manual.canvas.mode == 'brush':
+        current = self.tabs.currentWidget()
+        if current is not self.manual.controls and self.manual.canvas.mode == 'brush':
             self.manual.brush_button.setChecked(False)
-        self.stage.setCurrentIndex(1 if manual else 0)
+        self.manual.canvas.mode = 'local' if current is self.local.widget else \
+            ('brush' if self.manual.canvas.mode == 'brush' else 'crop')
+        if current is self.local.widget:
+            self.local.fill_layers(self.local.current.id if self.local.current else None)
+        self.stage.setCurrentIndex(1 if self.manual_view() else 0)
         self._update_preview()
 
     def _update_preview(self):
         try:
             coloured = self.apply_color(self.thumb, self.color_params())
-            if self.tabs.currentWidget() is self.manual.controls:
+            if self.manual_view():
                 self.manual.set_base(coloured)
                 return
             if self.manual.pending():

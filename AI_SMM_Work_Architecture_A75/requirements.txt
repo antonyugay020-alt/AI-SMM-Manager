@@ -14,3 +14,4 @@ pypdf>=5,<8
 olefile>=0.46,<1
 xlrd>=2.0,<3
 rapidocr>=3.10,<3.11
+opencv-python-headless>=4.8,<5

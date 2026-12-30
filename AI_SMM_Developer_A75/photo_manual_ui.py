@@ -29,6 +29,12 @@ def _qimage(image: Image.Image) -> QImage:
     return QImage.fromData(buf.getvalue(), 'PNG')
 
 
+def _qimage_rgba(image: Image.Image) -> QImage:
+    buf = io.BytesIO()
+    image.convert('RGBA').save(buf, 'PNG')
+    return QImage.fromData(buf.getvalue(), 'PNG')
+
+
 class ManualCanvas(QWidget):
     """Фото с рамкой кадра, надписями и наклейками, которые двигаются мышью."""
     changed = Signal()          # настройки изменены мышью
@@ -42,7 +48,7 @@ class ManualCanvas(QWidget):
         self.size_px = (1, 1)
         self.area = (0, 0, 1, 1)
         self.boxes = {}
-        self.mode = 'crop'      # crop | brush
+        self.mode = 'crop'      # crop | brush | local (1.5: маска локальной правки)
         self.drag = None
         self.mask = None        # QImage кисти, в пикселях предпросмотра
         self.brush_size = 40
@@ -93,6 +99,11 @@ class ManualCanvas(QWidget):
             return
         _, rect = self.frame()
         p.drawImage(rect, self.image)
+        if self.mode == 'local':
+            panel = getattr(self.tab, 'local_panel', None)
+            if panel is not None:
+                panel.paint_overlay(p, self)
+            return
         if self.mode == 'brush':
             p.setOpacity(0.5)
             p.drawImage(rect, self.mask)
@@ -151,6 +162,15 @@ class ManualCanvas(QWidget):
             self.drag = {'mode': 'paint', 'last': self.to_px(pos)}
             self._paint(self.drag['last'])
             return
+        if self.mode == 'local':
+            panel = getattr(self.tab, 'local_panel', None)
+            w, h = self.size_px
+            px = self.to_px(pos)
+            nx, ny = max(0.0, min(1.0, px[0] / w)), max(0.0, min(1.0, px[1] / h))
+            if panel is not None and panel.press(nx, ny):
+                self.drag = {'mode': 'local', 'start': (nx, ny), 'last': (nx, ny)}
+                self.tab._schedule()
+            return
         item = self.hit_item(pos)
         if item is not None:
             self.tab.select(item)
@@ -183,6 +203,11 @@ class ManualCanvas(QWidget):
         nx, ny = max(0.0, min(1.0, px[0] / w)), max(0.0, min(1.0, px[1] / h))
         if d['mode'] == 'paint':
             self._paint(px)
+            return
+        if d['mode'] == 'local':
+            self.tab.local_panel.move_to(d['start'], nx, ny, d['last'])
+            d['last'] = (nx, ny)
+            self.update()
             return
         if d['mode'] == 'item':
             scale, _ = self.frame()
@@ -297,6 +322,9 @@ class ManualTab:
         self.selection = None
         self.base = None            # уменьшенная копия с цветом для предпросмотра
         self._stickers = {}
+        self._masks = {}            # 1.5: маски локальных правок (по размеру картинки)
+        self.local_panel = None     # 1.5: ставит окно, когда создаёт вкладку «Локально и слои»
+        self.grading_panel = None
         self.canvas = ManualCanvas(self)
         self.canvas.changed.connect(self._schedule)
         self.canvas.edit_text.connect(self.edit_text)
@@ -487,6 +515,7 @@ class ManualTab:
                 return None
         item = pm.PhotoText(text.strip(), y=0.15 if not self.m.texts else min(0.85, 0.15 + 0.2 * len(self.m.texts)))
         self.m.texts.append(item)
+        self.m.push_layer(item)
         self.select(item)
         self.after_change()
         return item
@@ -499,6 +528,7 @@ class ManualTab:
                 return None
         item = pm.Sticker(str(path), x=0.8, y=0.8, scale=0.25)
         self.m.stickers.append(item)
+        self.m.push_layer(item)
         self.select(item)
         self.after_change()
         return item
@@ -544,7 +574,7 @@ class ManualTab:
         return not self.m.is_neutral()
 
     def apply_to(self, image: Image.Image) -> Image.Image:
-        return pm.render(image, self.m, sticker_cache=self._stickers)[0]
+        return pm.render(image, self.m, sticker_cache=self._stickers, mask_cache=self._masks)[0]
 
     def bake(self):
         """Применить настройки к рабочей копии (шаг можно отменить)."""
@@ -561,12 +591,18 @@ class ManualTab:
         self.aspect.blockSignals(True)
         self.aspect.setCurrentIndex(0)
         self.aspect.blockSignals(False)
+        self._masks.clear()
+        for panel in (self.grading_panel, self.local_panel):
+            if panel is not None:
+                panel.sync() if hasattr(panel, 'sync') else panel.fill_layers()
         if update:
             self.refresh()
 
     # ---- предпросмотр
     def after_change(self):
         self._item_controls()
+        if self.local_panel is not None and self.dialog.tabs.currentWidget() is not self.local_panel.widget:
+            self.local_panel.fill_layers()
         self.refresh()
 
     def _schedule(self):
@@ -582,9 +618,14 @@ class ManualTab:
         if self.canvas.mode == 'brush':
             self.canvas.show_render(self.base, (0, 0) + self.base.size, {})
             return
+        if len(self._masks) > 40:
+            self._masks.clear()
         try:
-            image, area, boxes = pm.render(self.base, self.m, apply_crop=False, sticker_cache=self._stickers)
-        except pm.ManualError as exc:
+            image, area, boxes = pm.render(self.base, self.m, apply_crop=False, sticker_cache=self._stickers,
+                                           mask_cache=self._masks)
+        except Exception as exc:  # ManualError, GradingError (маска не найдена) и подобное
+            if not isinstance(exc, (pm.ManualError, ValueError)):
+                raise
             self.dialog.status.setText(str(exc))
             return
         self.canvas.show_render(image, area, boxes)
