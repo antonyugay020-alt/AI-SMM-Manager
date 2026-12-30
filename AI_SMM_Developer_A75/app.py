@@ -309,7 +309,7 @@ class PublicationChannelList(QListWidget):
                 event.ignore()
         elif mime.hasUrls():
             paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
-            if self.owner.add_media_paths_to_channel(paths, self.channel):
+            if self.owner.drop_files_on_channel(paths, self.channel):
                 event.acceptProposedAction()
             else:
                 event.ignore()
@@ -1529,6 +1529,8 @@ class Studio(QMainWindow):
         self.result_list.setIconSize(QSize(84, 70))
         self.result_list.setResizeMode(QListWidget.Adjust)
         self.result_list.setMovement(QListWidget.Static)
+        # Results come from processing only; a file dropped here goes on to the workspace (sources).
+        self.result_list.setDragDropMode(QAbstractItemView.NoDragDrop)
         self.result_list.itemDoubleClicked.connect(lambda item: self.open_workspace_file('result'))
         self.result_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.result_list.customContextMenuRequested.connect(lambda point: self.workspace_file_menu('result', point))
@@ -1974,6 +1976,24 @@ class Studio(QMainWindow):
         self.refresh_publications()
         return True
 
+    def drop_files_on_channel(self,paths,channel):
+        """1.4.1: a file from Explorer dropped on a channel was refused («не принадлежит папке
+        проекта»). It now goes into the ready materials first; publishing still needs approval."""
+        if not self.current_project:return False
+        root=self.core.projects.activate(self.current_project).resolve()
+        def inside(p):
+            try:Path(p).resolve().relative_to(root);return True
+            except (ValueError,OSError):return False
+        outside=[p for p in paths if not inside(p)]
+        if outside:
+            if self.import_ready_publication_files(outside):
+                QMessageBox.information(self,'Публикации',
+                    f'Файлы добавлены в готовые материалы: {len(outside)}.\n'
+                    f'Проверьте и одобрите их (правый щелчок → «✓ Одобрить»), затем перетащите в «{channel}».')
+            paths=[p for p in paths if inside(p)]
+            if not paths:return False
+        return self.add_media_paths_to_channel(paths,channel)
+
     def publication_paths_for_job_ids(self,ids):
         if not self.current_project or not isinstance(ids,list):return []
         return list(self.core.publication_queue.job_paths(self.current_project,ids))
@@ -2047,8 +2067,11 @@ class Studio(QMainWindow):
         except (ValueError, OSError):
             QMessageBox.warning(self,'Файл','Файл не принадлежит текущему проекту.')
             return
-        if os.name=='nt':subprocess.Popen(['explorer','/select,',str(path)])
-        else:subprocess.Popen(['xdg-open',str(path.parent)])
+        try:
+            if os.name=='nt':subprocess.Popen(['explorer','/select,',str(path)])
+            else:subprocess.Popen(['xdg-open',str(path.parent)])
+        except OSError as exc:
+            QMessageBox.warning(self,'Открыть расположение','Не удалось открыть папку: '+str(exc))
 
     def publication_gallery_filter(self):
         wanted=self.pub_filter.currentText()

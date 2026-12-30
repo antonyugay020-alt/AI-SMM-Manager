@@ -393,7 +393,7 @@ class ManualTab:
         apply.setObjectName('accentButton')
         apply.clicked.connect(self.bake)
         reset = QPushButton('Сбросить')
-        reset.clicked.connect(self.reset)
+        reset.clicked.connect(lambda: self.reset())   # 1.4.1: Qt's checked=False skipped the redraw
         row.addWidget(apply)
         row.addWidget(reset)
         form.addRow(row)
