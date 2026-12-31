@@ -1,12 +1,12 @@
 {
-  "status": "RELEASE_CANDIDATE",
+  "status": "RELEASE",
   "target": "1.5",
   "updated": "2026-12-30",
   "release_criterion": "RELEASE_POLICY.md: Linux+Windows regression, Graphify interaction review, owner checklist on RTX 2080 SUPER",
   "stage": {
     "current": 11,
     "total": 11,
-    "name": "Release candidate 1.5-rc1: photo editor — curves, HSL, colour balance, 12 presets and own presets, local adjustments (brush, gradient, circle, auto sky, auto person) and layers; video editor — 16 clip effects, clip motion keyframes (pan, zoom, rotate), voice effects, stabilization (vidstab, deshake fallback), chroma key, animated GIF/APNG stickers, beat detection with cuts on beats, auto-reframe following the subject."
+    "name": "Release 1.5 = 1.5-rc2 + version, notes and QA_EVIDENCE. Photo editor: curves, HSL, balance, presets, local adjustments (brush, gradient, circle, auto sky, auto person) and layers; video editor: 16 clip effects, motion keyframes, voice effects, stabilization, chroma key, GIF/APNG stickers, beat sync, auto-reframe; chat drives the new tools (Gemma parses free phrases); music search with open licences (Openverse, Jamendo) and Suno generation in Kie with a confirmed price. Includes 1.4.1."
   },
   "previous_policy": {
     "ten_clean_windows_cycles_required": false,
@@ -59,6 +59,6 @@
     "rc3_fix": "weekly content plans read whole; checked on the database of the 1.3-rc2 owner run (20 posts instead of 6) and by test_v13_plan_by_weeks",
     "evidence": "QA_EVIDENCE/, RELEASE_EVIDENCE.json in the release ZIP",
     "previous_release": "1.2",
-    "note_next": "1.4.1 needs one free selective owner self-test (photo_manual, video_editor) and a check by the owner with the mouse"
+    "note_next": "1.5 released; owner self-test 1.5-rc2 (photo_grading, video_effects, chat_editors, music) PASS"
   }
 }
