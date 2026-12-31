@@ -767,6 +767,11 @@ class Inspector(QScrollArea):
             self.number('Y (центр)', item.y, 0, 1, 0.01, lambda v: setattr(item, 'y', v))
         elif isinstance(item, vp.Music):
             form.addRow(QLabel(f'<b>Музыка:</b> {Path(item.path).name}'))
+            if item.credit:
+                credit = QLabel('Подпись для поста: ' + item.credit)
+                credit.setWordWrap(True)
+                credit.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                form.addRow(credit)
             self.timing(item)
             self.number('С какого места трека, с', item.src_in, 0, 3600, 0.5, lambda v: setattr(item, 'src_in', v))
             self.number('Громкость', item.volume, 0, 2, 0.05, lambda v: setattr(item, 'volume', v))
@@ -919,6 +924,8 @@ class VideoEditorWidget(QWidget):
                 ('overlay', '+ Слой', self.pick_overlay, 'Наложение: картинка в картинке или наклейка'),
                 ('text', '+ Текст', lambda: self.add_text(), 'Надпись в месте указателя'),
                 ('music', '+ Музыка', self.pick_music, 'Трек на дорожку «Музыка»'),
+                ('music_find', 'Найти музыку', lambda: self.open_music_search(),
+                 'Поиск треков для коммерческого использования (CC0, CC BY) или генерация в Kie'),
                 ('subs', 'Субтитры', self.recognise_subtitles, 'Субтитры по речи клипов'),
                 ('templates', 'Шаблоны', self.templates_menu, 'Готовое оформление'),
                 ('play', '▶', self.play, 'Воспроизвести: быстрый предпросмотр (пробел)'),
@@ -929,7 +936,8 @@ class VideoEditorWidget(QWidget):
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(title) + 22)
             self.buttons[key] = button
             # Two rows: editing and playback on top, adding material below.
-            (bar2 if key in ('media', 'overlay', 'text', 'music', 'subs', 'templates') else bar).addWidget(button)
+            (bar2 if key in ('media', 'overlay', 'text', 'music', 'music_find', 'subs', 'templates')
+             else bar).addWidget(button)
         bar.addStretch(1)
         bar2.addStretch(1)
         outer.addLayout(bar)
@@ -1169,6 +1177,24 @@ class VideoEditorWidget(QWidget):
         if paths:
             self.add_files(paths, row='music', at=self.timeline.playhead)
 
+    def open_music_search(self, query='', *, seconds=None, generate=False):
+        """Окно «Найти музыку»; из чата приходит готовый запрос."""
+        from music_search_ui import MusicSearchDialog
+        dialog = getattr(self, 'music_dialog', None)
+        if dialog is None:
+            dialog = self.music_dialog = MusicSearchDialog(self, query, seconds)
+        else:
+            if query:
+                dialog.query.setText(query)
+            dialog.seconds = float(seconds) if seconds else None
+        dialog.show()
+        dialog.raise_()
+        if generate and query:
+            dialog.generate()
+        elif query:
+            dialog.search()
+        return dialog
+
     # ---- правки
     def split_at(self, t):
         self.apply(lambda: self.project.split(t))
@@ -1389,6 +1415,10 @@ class VideoEditorWidget(QWidget):
             self.studio.video_done(path, project_id=pid, from_editor=True)
             self.last_export = Path(path)
             self._show_in_project(pid, str(Path(path).resolve()))
+            credits = list(dict.fromkeys(m.credit for m in snapshot.music if m.credit))
+            if credits and hasattr(self.studio, 'append_chat'):
+                self.studio.append_chat('Система', 'В ролике музыка по лицензии CC BY. Укажите в тексте поста: '
+                                        + '; '.join(credits))
         return self.run_job(work, done, 'Экспорт')
 
     def _show_in_project(self, pid, path):

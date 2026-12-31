@@ -22,9 +22,9 @@ _KEYRING_ENABLED = False
 
 KEYRING_SERVICE = 'AI SMM Manager'
 PROVIDER_ENV = {'openai': 'OPENAI_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY',
-                'kie': 'KIE_AI_API_KEY', 'deepinfra': 'DEEPINFRA_API_KEY'}
+                'kie': 'KIE_AI_API_KEY', 'deepinfra': 'DEEPINFRA_API_KEY', 'jamendo': 'JAMENDO_CLIENT_ID'}
 PROVIDER_TITLES = {'openai': 'OpenAI', 'anthropic': 'Anthropic (Claude)',
-                   'kie': 'Kie.ai', 'deepinfra': 'DeepInfra'}
+                   'kie': 'Kie.ai', 'deepinfra': 'DeepInfra', 'jamendo': 'Jamendo (музыка)'}
 
 
 def _clean_key(key, provider_title):

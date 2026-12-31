@@ -182,6 +182,7 @@ class Music:
     fade_in: float = 1.0
     fade_out: float = 1.5
     duck: bool = True               # приглушать музыку, когда в клипах звучит речь
+    credit: str = ''                # подпись автора для текста поста (лицензия CC BY)
 
     @property
     def end(self) -> float:

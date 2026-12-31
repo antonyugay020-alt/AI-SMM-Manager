@@ -17,7 +17,10 @@ _SOURCE_TEXT = {'session': 'введён в этой сессии', 'environment
 _HINTS = {'anthropic': 'Прямой Claude — только резерв, если Kie не отвечает, и только с вашего разрешения ниже. Ключ: console.anthropic.com',
           'kie': 'Kie.ai — основной путь: Claude (тексты, ассистент, поиск), правки фото и видео. Ключ: kie.ai → API Key',
           'deepinfra': 'DeepInfra: дешёвый второй проверяющий текстов и простые задачи (хэштеги, разбор файлов). Ключ: deepinfra.com → API Keys',
-          'openai': 'Прямой OpenAI — только резерв для текстов и только с вашего разрешения ниже.'}
+          'openai': 'Прямой OpenAI — только резерв для текстов и только с вашего разрешения ниже.',
+          'jamendo': 'Jamendo — поиск полноценных треков в «Найти музыку» (по желанию; без ключа ищем в Openverse). '
+                     'Ключ: devportal.jamendo.com → Client ID. Бесплатный ключ Jamendo — для некоммерческого '
+                     'использования; для коммерческого нужно их согласие.'}
 
 
 def key_status_text(provider: str) -> str:
@@ -44,7 +47,7 @@ class ApiKeysDialog(QDialog):
         layout.addWidget(QLabel('Ключи не попадают в файлы проектов, логи и отчёты.'
                                 + ('' if store else '\nХранилище Windows недоступно: ключ действует до закрытия программы.')))
         self.rows = {}
-        for provider in ('anthropic', 'kie', 'deepinfra', 'openai'):
+        for provider in ('anthropic', 'kie', 'deepinfra', 'openai', 'jamendo'):
             box = QGroupBox(PROVIDER_TITLES[provider])
             inner = QVBoxLayout(box)
             inner.addWidget(QLabel(_HINTS[provider]))

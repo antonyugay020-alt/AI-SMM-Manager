@@ -48,6 +48,7 @@ REQUIRED_FILES = REQUIRED_FILES | frozenset({
     'sqlite_transaction_core.py', 'task_extraction.py', 'task_lifecycle.py', 'task_outcome_runtime.py',
     'task_provenance.py', 'usage_ledger.py', 'video_ai.py', 'cuda_runtime.py', 'reply_honesty.py', 'video_preview.py', 'direct_fallback.py', 'object_actions.py', 'mouse_actions_ui.py', 'local_chat.py', 'chat_benchmark.py', 'document_viewbar.py', 'document_toolbar.py', 'chat_panel_ui.py', 'media_names.py', 'themes.py', 'settings_window.py', 'sidebar_ui.py', 'home_page.py', 'sidebar_ready.py', 'launch_steps.py', 'RUN_CHAT_MODEL_TEST.cmd', 'video_project.py', 'video_render.py', 'video_editor_ui.py', 'photo_manual.py', 'photo_manual_ui.py', 'video_edit_worker.py', 'video_extras.py', 'video_tools.py', 'task_chain.py', 'legacy_formats.py', 'ocr_reader.py', 'self_test_fixtures.py', 'media_pick.py', 'document_kinds.py', 'media_preview_image.py', 'no_project_page.py', 'chat_notice.py', 'flow_text.py',
     'photo_grading.py', 'photo_grading_ui.py', 'video_effects.py', 'video_effects_ui.py',
+    'music_search.py', 'music_search_ui.py',
     'voice_engine.py', 'voice_ui.py',
 })
 

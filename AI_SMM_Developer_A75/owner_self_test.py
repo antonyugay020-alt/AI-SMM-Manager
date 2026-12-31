@@ -60,6 +60,7 @@ VIDEO_KIE_REQUEST = 'Сделай первые 3 секунды этого ви�
 VIDEO_KIE_TIMEOUT = 30 * 60  # Kling P90 is about 10 minutes; with the Wan fallback up to 25
 VIDEO_KIE_MIN_CREDITS = 80   # 3 s at 720p is 68 credits
 VIDEO_TIMEOUT = 12 * 60  # subtitles stop after 10 min, then one FFmpeg pass
+MUSIC_TIMEOUT = 3 * 60   # 1.5: one search or one track download from the open libraries
 IDLE_FAIL_SECONDS = 20
 # 1.3: a month of work — two tasks the assistant does itself (one document, one answer) and one for the owner.
 MONTH_TASKS = ({'title': 'Продли контент-план на 2 недели', 'section': 'calendar'},
@@ -83,13 +84,14 @@ STEP_HANG_LIMITS = {'launch': 70 * 60, 'local': LOCAL_TIMEOUT + 10 * 60,
                     'month': MONTH_TIMEOUT + HANG_MARGIN,
                     'media_chain': 2 * TURN_TIMEOUT + HANG_MARGIN,
                     'chat_editors': 2 * TURN_TIMEOUT + VIDEO_TIMEOUT + 60 + HANG_MARGIN,
+                    'music': 2 * MUSIC_TIMEOUT + HANG_MARGIN,
                     'chat_models': 6 * 3600}
 
 # Выборочный прогон (по умолчанию): только то, что новое в этой версии, чтобы не платить повторно
 # за уже проверенное. Полный прогон — ключ --full.
 FOCUS_VERSION = '1.5'
-FOCUS_STEPS = ('photo_grading', 'video_effects', 'chat_editors')
-FOCUS_COST_USD = 0.0    # 1.5: кривые, маски, эффекты видео, ритм и чат (Gemma на ПК) — всё локально
+FOCUS_STEPS = ('photo_grading', 'video_effects', 'chat_editors', 'music')
+FOCUS_COST_USD = 0.0    # 1.5: кривые, маски, эффекты видео, ритм, чат (Gemma на ПК) и поиск музыки — бесплатно
 CHAT_PHOTO_15 = 'Сделай небо темнее и примени пресет плёнка'
 CHAT_VIDEO_15 = 'Сделай видео чёрно-белым с плавным наездом, а голос как у робота'
 MEDIA_TASK = 'Сделай фото витрины теплее и ярче'
@@ -115,6 +117,7 @@ STEPS = (
     ('video_editor', '5', 'Видеоредактор: шкала, разрез, надпись, экспорт 1080p'),
     ('video_effects', '5', 'Видео 1.5: эффекты, голос, стабилизация, хромакей, GIF, ритм, автокадр'),
     ('chat_editors', '5', 'Чат 1.5: «небо темнее + пресет», «ч/б + наезд + робот» — модель чата составляет шаги'),
+    ('music', '5', 'Музыка 1.5: поиск в открытых библиотеках, скачивание, дорожка «Музыка» (без генерации)'),
     ('publications', '6–7', 'Публикации: медиа к постам, пакет, отметка, цифры'),
     ('chat_actions', 'все', 'Действия из чата: задача, правило, открыть, переименовать, удалить'),
     ('document_buttons', 'все', 'Кнопки документов: создать, сохранить правку, переименовать, в раздел, удалить'),
@@ -804,6 +807,7 @@ class Session:
         s.step('video_editor', s.video_editor, needs=('project',))
         s.step('video_effects', s.video_effects, needs=('project',))
         s.step('chat_editors', s.chat_editors, needs=('project',))
+        s.step('music', s.music, needs=('project',))
         s.step('publications', s.publications, needs=('project',))
         s.step('chat_actions', s.chat_actions, needs=('project',))
         s.step('document_buttons', s.document_buttons, needs=('project',))
@@ -1294,6 +1298,48 @@ class Session:
         if 'Голос: робот' not in joined or 'наезд' not in joined:
             details['_status'] = 'warn'
             details['_note'] = 'модель чата поставила не все шаги (наезд или голос) — см. план в чате'
+        return details
+
+    def music(self, shots):
+        """1.5: настоящий поиск в Openverse (и Jamendo, если есть ключ), скачивание и дорожка «Музыка».
+
+        Генерация в Kie здесь не запускается: она платная, её проверяет робот с подставным Kie."""
+        from video_extras import audio_duration
+        s = self
+        s.studio.show_section('content')
+        s.studio.media_mode.setCurrentIndex(1)
+        s.pump(2)
+        editor = s.studio.video_editor
+        started = time.time()
+        d = editor.open_music_search('спокойная пианино')
+        s.wait(lambda: editor.job is None, MUSIC_TIMEOUT)
+        s.pump(1)
+        shots.append(s.shot('music_search', d))
+        details = {'поиск, с': round(time.time() - started, 1), 'найдено': len(d.tracks),
+                   'сообщение': d.message.text()[:300]}
+        require(d.tracks, 'поиск не нашёл ни одного трека: ' + d.message.text()[:200])
+        details['источники'] = sorted({t.source for t in d.tracks})
+        details['лицензии'] = sorted({t.license for t in d.tracks})
+        require(all(t.license in ('cc0', 'pdm', 'by') for t in d.tracks), 'в выдаче есть неподходящая лицензия')
+        before = len(editor.project.music)
+        d.results.setCurrentRow(0)
+        details['трек'] = d.tracks[0].label()
+        started = time.time()
+        d.add_selected()
+        s.wait(lambda: editor.job is None, MUSIC_TIMEOUT)
+        s.pump(1)
+        details['скачивание, с'] = round(time.time() - started, 1)
+        require(len(editor.project.music) == before + 1, 'трек не встал на дорожку: ' + d.message.text()[:200])
+        path = Path(editor.project.music[-1].path)
+        length = audio_duration(path)
+        details['файл'] = path.name
+        details['длина, с'] = round(length or 0, 1)
+        require(path.exists() and length, 'скачанный файл не читается как звук')
+        if d.tracks[0].license == 'by':
+            details['подпись'] = editor.project.music[-1].credit[:200]
+            require(editor.project.music[-1].credit, 'для CC BY не подготовлена подпись автора')
+        shots.append(s.shot('music_added', editor))
+        d.close()
         return details
 
     def wait_job(self, dialog, timeout):

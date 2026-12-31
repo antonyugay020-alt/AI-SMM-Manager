@@ -29,6 +29,7 @@ DONE_STATES = frozenset({'success', 'fail'})
 MODEL_CREDITS = {
     'google/nano-banana-edit': 4,
     'google/nano-banana': 4,
+    'ai-music-api/generate': 12,   # Suno: два варианта трека за запрос (~$0.06)
 }
 
 
@@ -143,8 +144,10 @@ class KieClient:
                 result = json.loads(result)
             except ValueError:
                 result = {}
+        if not isinstance(result, (dict, list)) and isinstance(data.get('response'), (dict, list)):
+            result = data.get('response')   # Suno: дорожки в data.response.data[]
         urls = result.get('resultUrls') if isinstance(result, dict) else None
-        return {'task_id': str(task_id), 'state': state,
+        return {'task_id': str(task_id), 'state': state, 'result': result if isinstance(result, (dict, list)) else {},
                 'result_urls': [str(u) for u in urls or [] if u],
                 'fail_code': str(data.get('failCode') or ''),
                 'credits': data.get('creditsConsumed') or data.get('consumeCredits')}

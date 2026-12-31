@@ -3211,6 +3211,22 @@ class Studio(QMainWindow):
         if index == 1:
             self.refresh_video_library()
 
+    def open_music_search(self, mode, query, seconds=None):
+        """Chat request for music: open the montage and «Найти музыку» with the owner's words."""
+        self.show_section('content')
+        if hasattr(self, 'media_mode'):
+            self.media_mode.setCurrentIndex(1)
+        generate = mode == 'generate'
+        QTimer.singleShot(0, lambda: self.video_editor.open_music_search(query, seconds=seconds, generate=generate))
+        what = f' «{query}»' if query else ''
+        if generate:
+            return (f'Открыл «Найти музыку» в монтаже: сгенерирую трек{what} в Kie, '
+                    'когда вы подтвердите цену в окне.')
+        if query:
+            return (f'Открыл «Найти музыку» в монтаже и ищу{what}: только лицензии для коммерческого использования. '
+                    'Прослушайте варианты и нажмите «Добавить в ролик».')
+        return 'Открыл «Найти музыку» в монтаже: напишите в строке поиска настроение, жанр или инструмент.'
+
     def refresh_video_library(self):
         editor = getattr(self, 'video_editor', None)
         if editor is not None and self.current_project:
@@ -4836,6 +4852,17 @@ class Studio(QMainWindow):
         self.task_semantic_kind=None
         self.task_execution_claim=None
         self.task_dialogue_turn_id=None
+        from music_search import music_request
+        music=music_request(msg)
+        if music is not None and getattr(self,'video_editor',None) is not None:
+            # 1.5: «подбери спокойную музыку» opens «Найти музыку» in the montage; the owner picks the track.
+            self.task_dialogue_turn_id=turn_id
+            try:
+                self.core.conversations.transition(project_id,turn_id,'resolving')
+                self._dialogue_reply(self.open_music_search(*music),complete_turn=True)
+            except (ValueError,sqlite3.Error) as exc:
+                self.append_chat('Система','Ответ не сохранён: '+str(exc))
+            return
         assistant=getattr(self,'assistant',None)
         models=assistant.models_for_turn(project_id) if assistant is not None else {}
         self._turn_models=models
