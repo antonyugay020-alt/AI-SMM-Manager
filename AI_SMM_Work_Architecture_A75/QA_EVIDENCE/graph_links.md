@@ -1,5 +1,16 @@
 # Проверка связей по графу Graphify
 
+## 1.5 (31.12.2026)
+
+`graphify cycles`: циклов импорта нет (цикл video_tools ↔ video_render устранён переносом
+piecewise в video_effects). Вызывающие изменённых символов проверены: `apply_locals` и
+`local_mask` (photo_manual.grade, photo_grading_ui), `geometry` и `build_job` (video_tools.run_plan,
+video_edit_worker), `plan_for` и `fallback_video_plan` (media_commands, video_edit_worker),
+`save_version` (photo_panel, owner_self_test; кнопка подключена явно), `task_status` (KieClient.wait,
+music_search.generate), `send_message` (маршрут музыки до AI-диалога, ход закрывается в базе).
+Новые модули photo_grading.py, photo_grading_ui.py, video_effects.py, video_effects_ui.py,
+music_search.py, music_search_ui.py есть в REQUIRED_FILES release_guard.py.
+
 ## 1.4 (29.12.2026)
 
 `graphify cycles`: циклов импорта нет. Вызывающие изменённых символов проверены:
